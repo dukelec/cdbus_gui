@@ -49,6 +49,7 @@ csa = {
     'replay': None, # pcapng replayer (cd_replay.Replayer)
     'cfgs': [],     # config list
     'palloc': {},   # ports alloc, url_path: []
+    'dbg_nl': {},   # src addr: its last dbg msg ended a line
 }
 
 args = CdArgs()
@@ -99,15 +100,21 @@ async def proxy_rx_rpt(rx, ts_ns=None):
     if dst[1] == 0x9 or src[1] == 0x1:
         now = datetime.datetime.fromtimestamp(ts_ns / 1e9) if ts_ns else datetime.datetime.now()
         time_str = now.strftime("%H:%M:%S.%f")[:-3].encode()
-        # dbg and dev_info msg also send to index.html 
+        # a line may come in several msgs (e.g. esp wifi log), stamp line starts only
+        line_start = src[1] == 0x1 or csa['dbg_nl'].get(src[0], True)
+        if dst[1] == 0x9:
+            csa['dbg_nl'][src[0]] = dat.endswith(b'\n')
+        # dbg and dev_info msg also send to index.html
         dat4idx = re.sub(b'\n(?!$)', b'\n' + b' ' * 25, dat) # except the end '\n'
-        dat4idx = time_str + b' [' + src[0].encode() + b']' + b': ' + dat4idx
+        if line_start:
+            dat4idx = time_str + b' [' + src[0].encode() + b']' + b': ' + dat4idx
         if src[1] == 0x1:
             dat4idx += b'\n'
         await csa['proxy'].sendto({'src': src, 'dat': dat4idx}, (f'/', 0x9))
         if dst[1] == 0x9:
             dat = re.sub(b'\n(?!$)', b'\n' + b' ' * 14, dat)
-            dat = time_str + b': ' + dat
+            if line_start:
+                dat = time_str + b': ' + dat
     ret = await csa['proxy'].sendto({'src': src, 'dat': dat}, (f'/{src[0]}', dst[1]))
     if ret:
         logger.warning(f'rx_rpt err: {ret}: /{src[0]}:{dst[1]}, {dat}')

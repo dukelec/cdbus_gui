@@ -1,0 +1,62 @@
+{
+    "reg": {
+        // fmt: [c]: string, b: int8_t, B: uint8_t, h: int16_t, H: uint16_t, i: int32_t, I: uint32_t, f: float
+        // show: 0: normal, 1: hex, 2: bytes
+        "list": [
+            [ 0x0000, 2, "H", 1, "magic_code", "Magic code: 0xcdcd" ],
+            [ 0x0002, 2, "H", 1, "conf_ver", "Config version" ],
+            [ 0x0004, 1, "B", 1, "conf_from", "0: default config, 1: all from flash, 2: partly from flash" ],
+            [ 0x0005, 1, "B", 0, "do_reboot", "1: reboot to bl, 2: reboot to app", [0, 2] ],
+            [ 0x0007, 1, "b", 0, "save_conf", "Write 1 to save current config to flash", [0, 1] ],
+
+            [ 0x0008, 1, "b", 0, "dbg_en", "1: Report debug message to host, 0: do not report", [0, 1] ],
+
+            [ 0x000c, 1, "B", 0, "mode", "0: CDoC, 1: Raw CAN (CANoS)", [0, 1] ],
+            [ 0x000d, 1, "b", 0, "listen_only", "1: Only receive: no ack, no error frames, frames from the host are dropped", [0, 1] ],
+            [ 0x0010, 1, "B", 1, "mac", "CDoC: receive frames to this address and broadcast, 0xff: all" ],
+            [ 0x001e, 1, "b", 0, "can_fd", "CDoC: 0: send CAN 2.0 frames, 1: send CAN FD frames", [0, 1] ],
+            [ 0x0020, 2, "H", 0, "nom_sample_point", "Nominal sample point, 0.1%, 500 ~ 950", [500, 950] ],
+            [ 0x0022, 2, "H", 0, "dat_sample_point", "Data sample point, 0.1%, 500 ~ 950", [500, 950] ],
+            [ 0x0028, 4, "I", 0, "limit_baudrate0", "Nominal bit rate limit (sw2 off)", [10000, 2000000] ],
+            [ 0x002c, 4, "I", 0, "limit_baudrate1", "Nominal bit rate limit (sw2 on)", [10000, 2000000] ],
+
+            [ 0x0030, 1, "B", 0, "flt_std_num", "CANoS: std id filters in use, 0 ~ 4; none of both: receive all", [0, 4] ],
+            [ 0x0031, 1, "B", 0, "flt_ext_num", "CANoS: ext id filters in use, 0 ~ 4", [0, 4] ],
+            [ 0x0034, 32, "{I,I}", 1, "flt_std", "CANoS: std id filters {id, mask}, match: (frame id & mask) == (id & mask)" ],
+            [ 0x0054, 32, "{I,I}", 1, "flt_ext", "CANoS: ext id filters {id, mask}" ],
+
+            // --------------- Follows are not writable: -------------------
+            [ 0x0100, 1, "b", 0, "usb_online", "USB serial port open by the host" ],
+            [ 0x0104, 4, "I", 0, "bus_nom_bitrate", "Current nominal bit rate" ],
+            [ 0x0108, 4, "I", 0, "bus_dat_bitrate", "Current data bit rate" ],
+            [ 0x0200, 1, "B", 0, "bus_state", "0: off, 1: active, 2: warning, 3: passive, 4: bus-off" ],
+            [ 0x0201, 1, "B", 0, "bus_lec", "Last error: 1: stuff, 2: form, 3: ack, 4: bit1, 5: bit0, 6: crc; 0: none since the bus started" ],
+            [ 0x0202, 1, "B", 0, "bus_dlec", "Last error in the data phase of the FD frames with BRS" ],
+            [ 0x0203, 1, "B", 0, "bus_tec", "Transmit error counter" ],
+            [ 0x0204, 1, "B", 0, "bus_rec", "Receive error counter" ],
+            [ 0x0208, 4, "I", 0, "bus_err_cnt", "Bus errors since power on" ],
+            [ 0x020c, 4, "I", 0, "bus_rx_lost", "Bus frames that did not reach the host, since power on" ],
+            [ 0x0210, 4, "I", 0, "bus_tx_drop", "Host frames that did not reach the bus: not sent in time or invalid, since power on" ],
+            [ 0x0214, 4, "I", 0, "bus_rx_err", "CDoC: invalid frames from the bus and packets with missing fragments, since power on" ]
+        ],
+
+        // section titles over the list: the register a section starts with -> title
+        "seps": {
+            "magic_code": "System",
+            "dbg_en": "Debug",
+            "mode": "Bus",
+            "flt_std_num": "Raw mode filters",
+            "usb_online": "Status"
+        },
+
+        "sets": {
+            "default": {
+                "r": [["magic_code","save_conf"],["dbg_en"],["mode","mac"],["can_fd","dat_sample_point"],["limit_baudrate0","limit_baudrate1"],["flt_std_num","flt_ext"],["usb_online","bus_dat_bitrate"],["bus_state","bus_rx_err"]],
+                "w": [["magic_code"],["conf_ver"],["do_reboot"],["save_conf"],["dbg_en"],["mode"],["listen_only"],["mac"],["can_fd"],["nom_sample_point","dat_sample_point"],["limit_baudrate0","limit_baudrate1"],["flt_std_num","flt_ext_num"],["flt_std"],["flt_ext"]]
+            }
+        }
+    },
+
+
+    "iap": { "reboot": 0x0005 }
+}

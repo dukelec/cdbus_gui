@@ -17,7 +17,8 @@ import json
 import json5
 import shutil
 
-BAK = '.bak' # must not end with .json, the config list would pick it up
+EXTS = ('.json5', '.json')
+BAK = '.bak' # must not be one of EXTS, the config list would pick it up
 
 
 # ---------------------------------------------------------------- scanner
@@ -221,7 +222,7 @@ def _fmt(val, style, indent, nl='\n'):
 
 def cfg_path(cfg_dir, name, write=True):
     """Resolve a config name inside cfg_dir, refuse anything that escapes it."""
-    if not isinstance(name, str) or not name or not name.endswith('.json'):
+    if not isinstance(name, str) or not name or not name.endswith(EXTS):
         raise ValueError(f'not a config file name: {name}')
     root = os.path.realpath(cfg_dir)
     full = os.path.realpath(os.path.join(root, name))

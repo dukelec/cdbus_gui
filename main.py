@@ -220,7 +220,7 @@ async def dev_service(): # cdbus tty setup
 
 async def cfgs_service(): # read configs
     for cfg in os.listdir('configs'):
-        if cfg.endswith('.json'):
+        if cfg.endswith(cfg_edit.EXTS):
             csa['cfgs'].append(cfg)
     
     sock = CDWebSocket(ws_ns, 'cfgs')

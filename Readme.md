@@ -132,7 +132,7 @@ The payload is encoded using the CDNET protocol. For detailed information, pleas
  - The choice is kept in the browser, like the register button groups. `Load Default` puts the three boxes of that dialog back to the config file, this plot's channels and formulas plus the shared overlay list; the other plots keep the channels they were given. If the config file is edited so that a saved choice no longer fits, it is dropped on the next page load and the file wins.
  - `Update Config File` in the same dialog writes the channels, formulas and overlays into the config file instead. A formula may span several lines, indent the follow up lines.
 
-`Update Config File` replaces only the spans that belong to the keys you changed, so the rest of the file, its comments and its layout included, stays byte for byte the same. Comments **inside** a replaced span are lost. The previous version of the file is kept next to it as `<name>.json.bak`, overwritten on each save. After a successful write the browser copy of what was written is dropped, so the file is the one source for it again, and `Load Default` from then on means what the file now says. Every value written is read back before the file is replaced, so a key the file names twice, or anything else the parser reads differently, is reported instead of saved.
+`Update Config File` replaces only the spans that belong to the keys you changed, so the rest of the file, its comments and its layout included, stays byte for byte the same. Comments **inside** a replaced span are lost. The previous version of the file is kept next to it as `<name>.json5.bak`, overwritten on each save. After a successful write the browser copy of what was written is dropped, so the file is the one source for it again, and `Load Default` from then on means what the file now says. Every value written is read back before the file is replaced, so a key the file names twice, or anything else the parser reads differently, is reported instead of saved.
 
 <img src="doc/p4.avif">  
 
@@ -220,7 +220,7 @@ See [doc/api.md](doc/api.md) for the endpoints and how to use them.
    string) and for registers shown as raw bytes ("show": 2). A bound beyond 2^53 has to be written as
    a string, e.g. `[["0", "18446744073709551615"]]`, as a json number cannot hold it exactly.
 
-**E.g.** `cdstep-v6.json`
+**E.g.** `cdstep-v6.json5`
 ```json5
 {
     "reg": {

@@ -10,7 +10,7 @@ LANGS = {'zh-CN', 'zh-TW'}  # the LANG values of html/utils/lang.js, besides 'en
 
 class ConfigTests(unittest.TestCase):
     def test_trans_names_known_languages_and_registers(self):
-        for path in sorted((ROOT / 'configs').glob('*.json')):
+        for path in sorted((ROOT / 'configs').glob('*.json5')):
             with self.subTest(cfg=path.name):
                 reg = json5.loads(path.read_text(encoding='utf-8'))['reg']
                 lists = [reg['list']] + [s.get('list', []) for s in (reg.get('sets') or {}).values()]

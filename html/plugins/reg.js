@@ -632,7 +632,8 @@ async function button_edit() {
     }
 }
 
-// back to the config file for the set being edited, the other sets keep their local edits
+// back to the config file for the set being edited, the other sets keep their local edits; the
+// pins are shared by all sets and go back as well
 async function button_def() {
     let mode = cur_mode();
     let k = vis_kind(mode);
@@ -641,6 +642,8 @@ async function button_def() {
     csa.reg.vis = vis_from_list(mode, cfg_val(mode, k));
     for (let key of ['r', 'w', k])
         await save_reg_db(mode, key, null);
+    await csa.db.set('tmp', `${csa.arg.name}/reg.pin`, null);
+    await load_pin();   // the bar itself is back once the edit is done
     edit_select(false);
     layout_reg_rows();
     alert(L('Load default succeeded.'));
@@ -914,17 +917,21 @@ async function toggle_pin(id) {
 }
 
 // the bar is this browser's own, the config file only says which registers start out in it
-async function init_pin() {
-    csa.reg.pin.slot = await topbar_slot('reg');
+async function load_pin() {
     let ids = await csa.db.get('tmp', `${csa.arg.name}/reg.pin`) ?? csa.cfg.reg.pin ?? [];
     if (!Array.isArray(ids)) {
         show_cfg_error(L('reg.pin must be a list of register names.'));
         ids = [];
     }
     csa.reg.pin.ids = ids.filter(id => reg_idx_by_name(id) != null);
+    update_pin_btns();
+}
+
+async function init_pin() {
+    csa.reg.pin.slot = await topbar_slot('reg');
     for (let reg of csa.cfg.reg.list)
         csa.reg.elm[`reg_btn_pin.${reg[R_ID]}`].onclick = () => toggle_pin(reg[R_ID]);
-    update_pin_btns();
+    await load_pin();
 }
 
 

@@ -221,13 +221,11 @@ def _fmt(val, style, indent, nl='\n'):
 # ---------------------------------------------------------------- write
 
 def cfg_path(cfg_dir, name, write=True):
-    """Resolve a config name inside cfg_dir, refuse anything that escapes it."""
-    if not isinstance(name, str) or not name or not name.endswith(EXTS):
+    """Resolve a config name inside cfg_dir, refuse a name with a path in it. A symlink put
+    there is followed, so a save writes the file it points at and keeps the link."""
+    if not isinstance(name, str) or not name.endswith(EXTS) or os.path.basename(name) != name:
         raise ValueError(f'not a config file name: {name}')
-    root = os.path.realpath(cfg_dir)
-    full = os.path.realpath(os.path.join(root, name))
-    if os.path.commonpath((root, full)) != root or os.path.dirname(full) != root:
-        raise ValueError(f'config file is outside {cfg_dir}: {name}')
+    full = os.path.realpath(os.path.join(cfg_dir, name))
     if not os.path.isfile(full):
         raise ValueError(f'config file not found: {name}')
     if write and not os.access(full, os.W_OK):

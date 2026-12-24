@@ -632,3 +632,23 @@ test('Update Config File writes only the set in use and drops its local copy, th
     assert.equal(JSON.stringify(store['n/reg.sets']), '{"less":{"w":[["b"]]}}');
     assert.equal(JSON.stringify(csa.cfg.reg.sets.default.r), '[["a"]]');
 });
+
+test('Load Default in Button Edit puts the pins back to the config file as well', async () => {
+    const list = [[0,1,'B',0,'a'], [1,1,'B',0,'b']];
+    const store = { 'n/reg.pin': ['b'], 'n/reg.sets': { default: { r: [['a']] } } };
+    const pinned = {}, elm = {};
+    for (const id of ['a', 'b'])
+        elm[`reg_btn_pin.${id}`] = { classList: { toggle: (c, on) => { pinned[id] = on; } } };
+    const csa = { arg: { name: 'n' },
+        cfg: { reg: { list, pin: ['a', 'gone'], sets: { default: { r: [['a', 'b']] } } } },
+        reg: { elm, editing: true, sel: { r: new Set(), w: new Set() }, pin: { ids: ['b'], elm: {}, slot: null } },
+        db: { get: async (s, k) => store[k], set: async (s, k, v) => { store[k] = v; } } };
+    const ctx = context({ ...constants, csa, alert() {}, document: { getElementById: () => ({ value: 'default' }) } });
+    vm.runInContext(source('html/plugins/reg.js') +
+                    '\nlayout_reg_rows = edit_select = () => {};', ctx);
+    await vm.runInContext('button_def()', ctx);
+    assert.equal(JSON.stringify(csa.reg.pin.ids), '["a"]');
+    assert.deepEqual(pinned, { a: true, b: false });
+    assert.equal(store['n/reg.pin'], null);
+    assert.equal(JSON.stringify(csa.reg.reg_r), '[[0,2]]');
+});

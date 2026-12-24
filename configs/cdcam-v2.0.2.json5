@@ -32,7 +32,7 @@
 
             [ 0x005f, 1, "B", 0, "capture_ctrl", "0x80: cancel, 1: one-shot, 2: capture-and-wait (v4 only), 8: continuous" ],
             [ 0x0060, 1, "B", 0, "capture_state", "0: idle, 1: one-shot, 2: wait (v4 only), 8: continuous" ],
-            [ 0x0069, 1, "B", 0, "led_en", "Enable/disable LED", [0, 2] ]
+            [ 0x0069, 1, "B", 0, "led_en", "Enable/disable LED" ]
         ],
         
         // section titles over the list: the register a section starts with -> title

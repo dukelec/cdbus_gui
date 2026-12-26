@@ -8,8 +8,8 @@ import { L, LANG } from '../utils/lang.js?v=__V__'
 import { sleep, escape_html, date2num, val2hex, dat2str, dat2hex, hex2dat,
          read_file, download, readable_size, blob2dat } from '../utils/helper.js?v=__V__';
 import { CDWebSocket } from '../utils/cd_ws.js?v=__V__';
-import { fmt_size, reg2str, reg_fill_one, rbw_refresh, read_reg_val, str2reg, write_reg_val,
-         reg_range_err, reg_range_tip, reg_watch, reg_unwatch, reg_notify, reg_set_str,
+import { fmt_size, reg2str, reg_fill_one, rbw_refresh, read_reg_val, str2reg, box2dat, write_reg_val,
+         reg_range_err, reg_range_tip, reg_watch, reg_unwatch, reg_notify, reg_set_str, reg_not_dft,
          R_ADDR, R_LEN, R_FMT, R_SHOW, R_ID, R_DESC } from './reg_rw.js?v=__V__';
 import { csa, alloc_port, save_cfg_file, show_cfg_error,
          PIN_SVG, topbar_slot, topbar_update } from '../common.js?v=__V__';
@@ -138,6 +138,49 @@ function init_reg_list() {
         for (let sfx of reg_val_sfx(reg)) {
             let elem = csa.reg.elm[`reg.${sfx}`];
             elem.oninput = () => reg_notify(elem);
+            // the classes are always kept up to date, Highlight Non-Default only makes them show
+            reg_watch(elem, 'reg_dft', () => {
+                elem.classList.toggle('reg_not_dft', reg_not_dft(reg, sfx));
+                elem.classList.toggle('reg_no_dft', csa.reg.elm[`reg_dft.${sfx}`]._dft === undefined);
+            });
+            reg_watch(csa.reg.elm[`reg_dft.${sfx}`], 'reg_dft', () => reg_notify(elem));
+        }
+    }
+}
+
+// reg.dft of the config gives the defaults of a device that cannot be asked for them: a number,
+// a text the way the box shows it, or a list of either, for a {..} register one entry per box
+function load_cfg_dft() {
+    let cfg = csa.cfg.reg.dft;
+    if (cfg == null)
+        return;
+    if (typeof cfg != 'object' || Array.isArray(cfg)) {
+        show_cfg_error(L('reg.dft must be an object: register name -> default value.'));
+        return;
+    }
+    // a register of any set counts, the list has only those of the set in use
+    let known = [...csa.cfg.reg.list, ...mode_names().flatMap(m => own_regs(m))].map(r => r[R_ID]);
+    let bad = Object.keys(cfg).filter(id => !known.includes(id));
+    if (bad.length)
+        show_cfg_error(L('reg.dft names registers the list does not have: %s').replace('%s', bad.join(', ')));
+    for (let reg of csa.cfg.reg.list) {
+        let dft = Object.hasOwn(cfg, reg[R_ID]) ? cfg[reg[R_ID]] : null;
+        if (dft == null)
+            continue;
+        try {
+            let boxes = reg[R_FMT][0] == '{' ? [dft].flat() : [dft];
+            let count = reg_val_sfx(reg).length;
+            if (boxes.length != count)
+                throw new Error(L('expected %s values, got %s').replace('%s', count).replace('%s', boxes.length));
+            let dat = new Uint8Array(reg[R_LEN]);
+            boxes.forEach((box, n) => {
+                let vals = [box].flat();
+                let show = vals.every(v => typeof v == 'number') ? 0 : reg[R_SHOW];
+                dat.set(box2dat(reg, vals.join(' '), show), n * fmt_size(reg[R_FMT]));
+            });
+            reg_fill_one(reg, dat, 0, true);
+        } catch (err) {
+            show_cfg_error(`reg.dft.${reg[R_ID]}: ${err.message || err}`);
         }
     }
 }
@@ -823,8 +866,13 @@ function bind_pin_row(idx, in_run_pre, in_run_next) {
         reg_watch(src, 'reg_pin', (e) => {
             dst.value = e.value;
             dst.style.background = e.style.background;
+            dst.className = e.className;
         }, dst);
-        dst.oninput = () => { src.value = dst.value; reg_notify(src, 'reg_pin'); };
+        dst.oninput = () => {
+            src.value = dst.value;
+            reg_notify(src, 'reg_pin');
+            dst.className = src.className;
+        };
         dst.onkeydown = (evt) => src.onkeydown?.(evt);   // enter writes, as it does in the list
         
         let src_dft = csa.reg.elm[`reg_dft.${sfx}`];
@@ -1042,6 +1090,8 @@ async function init_reg() {
                 <label class="checkbox"><input type="checkbox" id="keep_read"> <span>${L('Read per')}</span></label>
                 <input type="text" size="5" placeholder="200" id="read_period" value="200"> ms
                 |
+                <label class="checkbox"><input type="checkbox" id="mark_dft"> <span>${L('Highlight Non-Default')}</span></label>
+                |
                 <button class="button is-small" id="button_edit">${L('Button Edit')}</button>
                 <div id="button_subs" style="display: none;">
                 <button class="button is-small" id="group_on">${L('Enable')} & ${L('Group')}</button>
@@ -1076,9 +1126,17 @@ async function init_reg() {
         return;
     check_sets();
     init_reg_list();
+    load_cfg_dft();
     await init_pin();
     document.getElementById('read_period').value =
             await csa.db.get('tmp', `${csa.arg.name}/reg.read_period`) || '200';
+    let mark_dft = document.getElementById('mark_dft');
+    mark_dft.checked = !!await csa.db.get('tmp', `${csa.arg.name}/reg.mark_dft`);
+    document.body.classList.toggle('mark_dft', mark_dft.checked);
+    mark_dft.onchange = async () => {
+        document.body.classList.toggle('mark_dft', mark_dft.checked);
+        await csa.db.set('tmp', `${csa.arg.name}/reg.mark_dft`, mark_dft.checked);
+    };
     await update_mode_select();
     await init_reg_rw();
     

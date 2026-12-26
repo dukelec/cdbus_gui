@@ -68,6 +68,7 @@ let trans_zh_tw = {
     'Write All': '寫入全部',
     
     'Read per': '讀取頻率',
+    'Highlight Non-Default': '突顯非預設值',
     'No other register group set to choose': '沒有其他可選的寄存器分組',
     
     'Button Edit': '按鍵編輯',
@@ -151,9 +152,13 @@ let trans_zh_tw = {
     'range min must not be above max: %s': '範圍的最小值不能大於最大值：%s',
     'range step must be above 0: %s': '範圍的步長必須大於 0：%s',
     '%s: "%s" is not a number': '%s："%s" 不是數字',
-    '%s: expected %s values, got %s': '%s：需要 %s 個值，實際為 %s 個',
+    'expected %s values, got %s': '需要 %s 個值，實際為 %s 個',
     '%s: %s is outside %s': '%s：%s 超出允許範圍 %s',
     'reg.pin must be a list of register names.': 'reg.pin 必須是暫存器名稱的列表。',
+    'reg.dft must be an object: register name -> default value.': 'reg.dft 必須是物件：暫存器名 -> 預設值。',
+    'reg.dft names registers the list does not have: %s': 'reg.dft 裏有暫存器列表中沒有的名字：%s',
+    'The device did not answer 3 reads of its default values in a row and is not asked again until the page is reloaded. If it has no such command, add "dft": {} or the default values to "reg" of the config file.':
+        '設備連續 3 次沒有回覆讀預設值的指令，刷新頁面前不再讀取。如果設備不支持該指令，請在配置文件的 "reg" 裏加上 "dft": {} 或預設值。',
     'reg.sets.%s has both show and hide, only show is used.': 'reg.sets.%s 同時有 show 和 hide，只用 show。',
     'reg.sets.%s names registers the list does not have: %s': 'reg.sets.%s 裏有暫存器列表中沒有的名字：%s',
     'Register list is empty.': '寄存器列表為空。',

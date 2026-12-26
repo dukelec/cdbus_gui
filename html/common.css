@@ -141,6 +141,9 @@ body > section.section {
 .reg_row_name .level { margin: 5px 0; }
 .reg_row_name .level-right { margin: 0 8px 0 4px; font-family: monospace; }
 .reg_row_val { margin: 5px 0; flex: 0 0 200px; }
+/* not the background, reads and writes flash that */
+.mark_dft .reg_not_dft { border: 2px solid #f59e0b; color: #c2410c; }
+.mark_dft .reg_no_dft { border: 2px solid #dbdbdb; }    /* the default is not known */
 .reg_hidden .reg_row_name { opacity: 0.4; }   /* listed by Show Hidden while editing */
 .reg_sep {      /* a section title of the list, reg.seps of the config */
     margin: 0.75rem 0 0.25rem;

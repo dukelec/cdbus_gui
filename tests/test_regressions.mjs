@@ -313,7 +313,7 @@ test('a value that is no number of its type is refused before anything goes out'
     assert.deepEqual(sent[0], [0x20,0,0,0xff]);
 });
 
-test('a failed default read gives the defaults up and keeps Read All going', async () => {
+test('a refused default read gives the defaults of the group up and keeps Read All going', async () => {
     const sent = [];
     const sock = { flush() {}, async sendto(msg) { sent.push([...msg.dat]); },
         async recvfrom() { return [{ dat: new Uint8Array(sent.at(-1)[0] == 0x01 ? [1] : [0, 42]) }]; } };
@@ -328,6 +328,136 @@ test('a failed default read gives the defaults up and keeps Read All going', asy
     assert.deepEqual(sent.map(d => d[0]), [0x00, 0x01]);
     assert.equal(await vm.runInContext('read_reg_val(0)', ctx), 0);
     assert.deepEqual(sent.map(d => d[0]), [0x00, 0x01, 0x00]); // the defaults are not asked for again
+});
+
+test('a value box is marked while it differs from the default the device gave, in the list and in the bar', () => {
+    const box = () => {
+        const cls = new Set();
+        return { value: '', style: {}, setAttribute() {}, getAttribute: () => '',
+                 classList: { toggle: (c, on) => on ? cls.add(c) : cls.delete(c) },
+                 get className() { return [...cls].join(' '); },
+                 set className(v) { cls.clear(); v.split(' ').filter(Boolean).forEach(c => cls.add(c)); } };
+    };
+    const list = [[0,2,'H',0,'a'], [2,4,'f',0,'f'], [6,4,'[c]',0,'t'], [10,2,'{B}',1,'s']];
+    const ids = ['a', 'f', 't', 's.0', 's.1'];
+    const elm = {}, bar = {};
+    for (const id of ids)
+        [elm[`reg.${id}`], elm[`reg_dft.${id}`], bar[`pin_reg.${id}`], bar[`pin_reg_dft.${id}`]] = [box(), box(), box(), box()];
+    for (const r of list)
+        for (const b of ['r', 'w', 'pin'])
+            elm[`reg_btn_${b}.${r[4]}`] = bar[`pin_reg_btn_${b}.${r[4]}`] = box();
+    const csa = { cfg: { reg: { list } }, reg: { elm: {}, pin: { ids: [], elm: bar } } };
+    const cols = { insertAdjacentHTML() {} };
+    const ctx = context({ csa, LANG: 'en', PIN_SVG: '', document: { getElementById: id =>
+            id.startsWith('reg_list') ? cols : id == 'keep_read' ? { checked: false } : elm[id] ?? null } });
+    vm.runInContext(source('html/utils/helper.js') + source('html/plugins/reg_rw.js') + source('html/plugins/reg.js'), ctx);
+    vm.runInContext('init_reg_list(); for (let i = 0; i < 4; i++) bind_pin_row(i, false, false)', ctx);
+    const marked = (cls='reg_not_dft') => {
+        const on = ids.filter(id => elm[`reg.${id}`].className.split(' ').includes(cls));
+        assert.deepEqual(ids.filter(id => bar[`pin_reg.${id}`].className.split(' ').includes(cls)), on);
+        return on.join(' ');
+    };
+    const fill = (dat, dft) => {
+        ctx.dat = new Uint8Array(dat);
+        vm.runInContext(`csa.cfg.reg.list.forEach(r => reg_fill_one(r, dat, r[0], ${dft}))`, ctx);
+    };
+    const type = (e, v) => { e.value = v; e.oninput(); return marked(); };
+    fill([17,0, 0,0,0x80,0x3e, 0x61,0,0,0, 1,2], false);
+    assert.equal(marked(), '');             // no default known yet
+    assert.equal(marked('reg_no_dft'), ids.join(' '));
+    vm.runInContext(`reg_set_dft(csa.cfg.reg.list[1], 'f', '0.250')`, ctx);
+    assert.equal(marked('reg_no_dft'), 'a t s.0 s.1');
+    fill([16,0, 0,0,0x80,0x3e, 0x61,0,9,9, 1,3], true);
+    assert.equal(marked('reg_no_dft'), '');
+    assert.equal(marked(), 'a s.1');        // what follows the \0 of a text does not count
+    assert.equal(type(elm['reg.a'], '0x10'), 's.1');
+    assert.equal(type(bar['pin_reg.f'], '0.26'), 'f s.1');
+    assert.equal(type(bar['pin_reg.f'], '.25'), 's.1');
+    assert.equal(type(elm['reg.a'], ''), 'a s.1');
+    assert.equal(type(elm['reg.a'], 'x'), 'a s.1');
+    assert.equal(type(elm['reg.a'], '16 5'), 'a s.1');
+    fill([16,0, 0,0,0x80,0x3e, 0,0,0,0, 1,3], false);
+    assert.equal(marked(), 't');            // an empty text the device has is a value as well
+});
+
+test('the defaults of the config fill the tooltips, a device is not asked for them then, though it would answer', async () => {
+    const list = [[0,1,'B',1,'a'], [2,4,'f',0,'f'], [6,3,'[B]',2,'m'], [10,4,'[c]',0,'t'], [14,6,'{H,B}',1,'s'],
+                  [20,1,'B',0,'big'], [21,1,'B',0,'none'], [22,2,'{B}',0,'short']];
+    const run = async dft => {
+        const elm = {}, errs = [], sent = [];
+        for (const id of ['a', 'f', 'm', 't', 's.0', 's.1', 'big', 'none', 'short.0', 'short.1']) {
+            elm[`reg.${id}`] = { value: '', style: {} };
+            elm[`reg_dft.${id}`] = { setAttribute(k, v) { this.tip = v.split('\n')[0]; } };
+        }
+        const sock = { flush() {}, async sendto(msg) { sent.push(msg.dat[0]); },
+            async recvfrom() { return [{ dat: new Uint8Array(1 + 24) }]; } };
+        const csa = { arg: { tgt: '80:00:01' }, cfg: { reg: { list, dft, sets: { other: { list: [[30,1,'B',0,'sx']] }, none: null } } },
+            reg: { elm, reg_r: [[0,24]], reg_w: [], reg_rbw: [], reg_dft_r: [], xfer_socks: [sock, sock] } };
+        const ctx = context({ csa, show_cfg_error: e => errs.push(e), document: { getElementById: () => ({ checked: false }) } });
+        vm.runInContext(source('html/utils/helper.js') + source('html/plugins/reg_rw.js') + source('html/plugins/reg.js'), ctx);
+        vm.runInContext('load_cfg_dft()', ctx);
+        const before = vm.runInContext(`reg_not_dft(csa.cfg.reg.list[0], 'a')`, ctx);
+        assert.equal(await vm.runInContext('read_reg_val(0)', ctx), 0);
+        assert.equal(await vm.runInContext('read_reg_val(0)', ctx), 0);
+        const after = vm.runInContext(`reg_not_dft(csa.cfg.reg.list[0], 'a')`, ctx);
+        const tips = Object.fromEntries(Object.entries(elm).filter(([k, e]) => e.tip).map(([k, e]) => [k.slice(8), e.tip.slice(9)]));
+        return { tips, errs, sent, before, after };
+    };
+    let r = await run({ a: 0xfe, f: 0.1, m: [0x80, 0, 0xfe], t: 'hi', s: [[0x100, 4], '0x0222 2'], big: 300, short: [1] });
+    assert.deepEqual(r.tips, { a: '0xfe', f: '0.100', m: '80 00 fe', t: 'hi', 's.0': '0x0100 0x04', 's.1': '0x0222 0x02' });
+    assert.deepEqual(r.errs.map(e => e.split(':')[0]), ['reg.dft.big', 'reg.dft.short']);
+    assert.deepEqual(r.sent, [0x00, 0x00]);
+    assert.deepEqual([r.before, r.after], [false, true]);   // a box not read yet is not marked
+    r = await run({ m: '80 00 fe' });
+    assert.deepEqual(r.tips, { m: '80 00 fe' });
+    r = await run({});
+    assert.deepEqual([r.tips, r.sent], [{}, [0x00, 0x00]]);
+    r = await run(undefined);
+    assert.deepEqual(r.sent, [0x00, 0x01, 0x00]);           // no dft in the config: asked once
+    assert.equal(r.tips.a, '0x00');
+    r = await run({ a: 1, mac_typo: 5, sx: 2 });            // sx is a register of a set not in use
+    assert.deepEqual(r.errs, ['reg.dft names registers the list does not have: mac_typo']);
+    assert.equal(r.tips.a, '0x01');
+    for (const bad of [[1, 2], 5, false]) {                 // not an object: reported, and still not asked
+        r = await run(bad);
+        assert.deepEqual([r.errs.length, r.sent], [1, [0x00, 0x00]]);
+    }
+});
+
+test('a default read without an answer is repeated with the next read, three in a row end the asking', async () => {
+    const run = async lost => {     // lost: which of the default reads get no answer
+        const sent = [], tips = {}, errs = [];
+        let n = 0;
+        const sock = { flush() {}, async sendto(msg) { sent.push(msg.dat[0]); },
+            async recvfrom() { return sent.at(-1) == 0x01 && lost(n++) ? null : [{ dat: new Uint8Array([0, 42]) }]; } };
+        const elm = {};
+        for (const id of ['x', 'y']) {
+            elm[`reg.${id}`] = { value: '', style: {} };
+            elm[`reg_dft.${id}`] = { setAttribute(k, v) { tips[id] = v.split('\n')[0]; } };
+        }
+        const csa = { arg: { tgt: '80:00:01' }, cfg: { reg: { list: [[0,1,'B',0,'x'], [1,1,'B',0,'y']] } },
+            reg: { reg_r: [[0,1], [1,1]], reg_w: [], reg_rbw: [], reg_dft_r: [], xfer_socks: [sock, sock], elm } };
+        const ctx = context({ csa, show_cfg_error: e => errs.push(e), document: { getElementById: () => ({ checked: false }) } });
+        vm.runInContext(source('html/utils/helper.js') + source('html/plugins/reg_rw.js'), ctx);
+        const rounds = [];
+        for (let i = 0; i < 4; i++) {   // Read All, four times
+            sent.length = 0;
+            assert.deepEqual([await vm.runInContext('read_reg_val(0)', ctx), await vm.runInContext('read_reg_val(1)', ctx)], [0, 0]);
+            rounds.push(sent.join(' '));
+        }
+        return { rounds, tips, errs, x: elm['reg.x'].value };
+    };
+    let r = await run(n => n == 0);     // one frame lost: asked again, the other group is not held up
+    assert.deepEqual(r.rounds, ['0 1 0 1', '0 1 0', '0 0', '0 0']);
+    assert.deepEqual([r.tips, r.errs], [{ y: 'Default: 42', x: 'Default: 42' }, []]);
+    r = await run(n => n != 1 && n < 4);    // three lost, but not in a row: an answer starts the count over
+    assert.deepEqual(r.rounds, ['0 1 0 1', '0 1 0', '0 1 0', '0 1 0']);
+    assert.deepEqual([r.tips, r.errs], [{ y: 'Default: 42', x: 'Default: 42' }, []]);
+    r = await run(() => true);          // a device that never answers: three timeouts, not one per group and round
+    assert.deepEqual(r.rounds, ['0 1 0 1', '0 1 0', '0 0', '0 0']);
+    assert.deepEqual([r.tips, r.x], [{}, '42']);
+    assert.equal(r.errs.length, 1);     // and the banner says the config should name it
+    assert.match(r.errs[0], /"dft": \{\}/);
 });
 
 test('a read that spans a write group renews its read-before-write bytes, a short answer is refused', async () => {

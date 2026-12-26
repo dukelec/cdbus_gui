@@ -9,7 +9,7 @@ LANGS = {'zh-CN', 'zh-TW'}  # the LANG values of html/utils/lang.js, besides 'en
 
 
 class ConfigTests(unittest.TestCase):
-    def test_trans_names_known_languages_and_registers(self):
+    def test_seps_dft_and_trans_name_known_languages_and_registers(self):
         for path in sorted((ROOT / 'configs').glob('*.json5')):
             with self.subTest(cfg=path.name):
                 reg = json5.loads(path.read_text(encoding='utf-8'))['reg']
@@ -17,6 +17,7 @@ class ConfigTests(unittest.TestCase):
                 names = {r[4] for l in lists for r in l}
                 seps = reg.get('seps') or {}
                 self.assertEqual(set(seps) - names, set(), 'seps: unknown registers')
+                self.assertEqual(set(reg.get('dft') or {}) - names, set(), 'dft: unknown registers')
                 for lang, t in (reg.get('trans') or {}).items():
                     self.assertIn(lang, LANGS)
                     self.assertEqual(set(t) - {'list', 'seps'}, set(), f'{lang}: only list and seps')

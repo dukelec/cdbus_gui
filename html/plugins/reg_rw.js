@@ -7,7 +7,7 @@
 import { L } from '../utils/lang.js?v=__V__'
 import { escape_html, date2num, val2hex, dat2str, str2dat, dat2hex, hex2dat, hex2float, parse_bigint,
          read_file, download, readable_size, readable_float, blob2dat } from '../utils/helper.js?v=__V__';
-import { csa } from '../common.js?v=__V__';
+import { csa, show_cfg_error } from '../common.js?v=__V__';
 
 const R_ADDR = 0; const R_LEN = 1; const R_FMT = 2;
 const R_SHOW = 3; const R_ID = 4; const R_DESC = 5; const R_RANGE = 6;
@@ -263,6 +263,7 @@ function reg2str(dat, ofs, fmt, show) {
 // flushed when that port's turn comes round again, which takes another timeout.
 let reg_lock = Promise.resolve();
 let xfer_cur = 0;
+let dft_miss = 0;   // default reads in a row that got no answer, see read_reg_val()
 
 async function reg_xfer(dat, timeout=1000) {
     let unlock;
@@ -310,15 +311,34 @@ function reg_notify(elem, src=null) {
 }
 
 function reg_set_str(elem, str) {
-    if (elem.value == str)
+    if (elem._set && elem.value == str)
         return;
+    elem._set = true;   // tells a box that was never filled from an empty text
     elem.value = str;
     reg_notify(elem);
 }
 
-function reg_set_tip(elem, tip) {
-    elem.setAttribute('data-tooltip', tip);
+// the default of one value box: kept to compare with, and shown in the tooltip
+function reg_set_dft(r, sfx, str) {
+    let elem = csa.reg.elm[`reg_dft.${sfx}`];
+    elem._dft = str;
+    elem.setAttribute('data-tooltip', `Default: ${str}\nFormat: ${r[R_FMT]}${reg_range_tip(r)}`);
     reg_notify(elem);
+}
+
+// whether a value box holds something else than its default, false while that is not known.
+// Compared as bytes when the texts differ, a typed 0x10 is the same as 16
+function reg_not_dft(r, sfx) {
+    let dft = csa.reg.elm[`reg_dft.${sfx}`]._dft;
+    let elem = csa.reg.elm[`reg.${sfx}`];
+    let str = elem.value;
+    if (dft === undefined || str == dft || (str == '' && !elem._set))
+        return false;
+    try {
+        return dat2hex(box2dat(r, str)) != dat2hex(box2dat(r, dft));
+    } catch {
+        return true;
+    }
 }
 
 // The button edit mode replaces the group sets while a read or write may be on its way. Such a
@@ -365,8 +385,7 @@ function reg_fill_one(r, dat, ofs, read_dft=false) {
         for (let n = 0; n < count; n++) {
             let [str, _] = reg2str(dat, ofs + one_size * n, r[R_FMT], r[R_SHOW]);
             if (read_dft) {
-                let elem = csa.reg.elm[`reg_dft.${r[R_ID]}.${n}`];
-                reg_set_tip(elem, `Default: ${str}\nFormat: ${r[R_FMT]}${reg_range_tip(r)}`);
+                reg_set_dft(r, `${r[R_ID]}.${n}`, str);
             } else {
                 let elem = csa.reg.elm[`reg.${r[R_ID]}.${n}`];
                 if (!in_editing(elem))
@@ -387,7 +406,7 @@ function reg_fill_one(r, dat, ofs, read_dft=false) {
             n += Math.trunc((next_ofs - cur_ofs) / one_size);
         }
         if (read_dft) {
-            reg_set_tip(csa.reg.elm[`reg_dft.${r[R_ID]}`], `Default: ${val}\nFormat: ${r[R_FMT]}${reg_range_tip(r)}`);
+            reg_set_dft(r, r[R_ID], val);
         } else {
             let elem = csa.reg.elm[`reg.${r[R_ID]}`];
             if (!in_editing(elem))
@@ -396,8 +415,7 @@ function reg_fill_one(r, dat, ofs, read_dft=false) {
     } else {
         let [str, _] = reg2str(dat, ofs, r[R_FMT], r[R_SHOW]);
         if (read_dft) {
-            let elem = csa.reg.elm[`reg_dft.${r[R_ID]}`];
-            reg_set_tip(elem, `Default: ${str}\nFormat: ${r[R_FMT]}${reg_range_tip(r)}`);
+            reg_set_dft(r, r[R_ID], str);
         } else {
             let elem = csa.reg.elm[`reg.${r[R_ID]}`];
             if (!in_editing(elem))
@@ -423,9 +441,10 @@ async function read_reg_val(r_idx, read_dft=false) {
     // the status byte, then the bytes asked for: a short answer would end in a RangeError half
     // way through filling in the boxes
     if (ret && (ret[0].dat[0] & 0xf) == 0 && ret[0].dat.length >= 1 + len) {
-        if (read_dft)
+        if (read_dft) {
             csa.reg.reg_dft_r[r_idx] = true;
-        else
+            dft_miss = 0;
+        } else
             rbw_refresh(addr, len, ret[0].dat.slice(1));
         
         let start = addr;
@@ -448,11 +467,14 @@ async function read_reg_val(r_idx, read_dft=false) {
             reg_fill_one(r, ret[0].dat.slice(1), ofs, read_dft);
         }
     } else if (read_dft) {
-        // the values are in, only the defaults for the tooltips did not come. A device that has
-        // no answer to that request is not asked again: Read All stopped at this group every
-        // round and painted it red, over values it had read fine
-        console.warn('read reg default err, not asked again');
-        csa.reg.reg_dft_r[r_idx] = true;
+        // the values are in, only the defaults did not come, which is no error of the read. A
+        // refusal settles it for the group; no answer may be a lost frame, the next read asks
+        // again, and after 3 of them in a row the device is taken as one that has no defaults
+        console.warn('read reg default err');
+        if (ret)
+            csa.reg.reg_dft_r[r_idx] = true;
+        else if (++dft_miss == 3)
+            show_cfg_error(L('The device did not answer 3 reads of its default values in a row and is not asked again until the page is reloaded. If it has no such command, add "dft": {} or the default values to "reg" of the config file.'));
     } else {
         console.warn('read reg err');
         if (grp_same('r', r_idx, addr, len))
@@ -462,7 +484,8 @@ async function read_reg_val(r_idx, read_dft=false) {
     
     if (!grp_same('r', r_idx, addr, len)) // the groups changed meanwhile, the values still went in
         return -1;
-    if (!read_dft && !csa.reg.reg_dft_r[r_idx]) {
+    // with reg.dft in the config the device is never asked, see load_cfg_dft()
+    if (!read_dft && !csa.reg.reg_dft_r[r_idx] && csa.cfg.reg.dft == null && dft_miss < 3) {
         console.log('read default');
         return await read_reg_val(r_idx, true);
     } else {
@@ -572,6 +595,23 @@ function str2reg(dat, ofs, fmt, show, str, s_idx) {
     }
 }
 
+// the text of one value box as the bytes it stands for
+function box2dat(reg, str, show=reg[R_SHOW]) {
+    let size = fmt_size(reg[R_FMT]);
+    let count = reg[R_FMT][0] == '[' ? Math.trunc(reg[R_LEN] / size) : 1;
+    // Text arrays may be shorter than the register, and are zero padded.
+    if (!(show == 0 && reg[R_FMT].includes('c'))) {
+        let expected = reg[R_FMT].replace(/[^a-zA-Z]/g, '').length * count;
+        let actual = str.trim() ? str.trim().split(/\s+/).length : 0;
+        if (actual != expected)
+            throw new Error(L('expected %s values, got %s').replace('%s', expected).replace('%s', actual));
+    }
+    let dat = new Uint8Array(size * count);
+    for (let n = 0; n < count; n++)
+        str2reg(dat, size * n, reg[R_FMT], show, str, n);
+    return dat;
+}
+
 // the regs a read / write group covers, in list order
 function group_regs(addr, len) {
     let ret = [];
@@ -608,21 +648,11 @@ function group_inputs(addr, len) {
 }
 
 function check_group_inputs(inputs) {
-    for (let {reg, str, count, size} of inputs) {
-        // Text arrays may be shorter than the register, and are zero padded.
-        if (!(reg[R_SHOW] == 0 && reg[R_FMT].includes('c'))) {
-            let expected = reg[R_FMT].replace(/[^a-zA-Z]/g, '').length * count;
-            let actual = str.trim() ? str.trim().split(/\s+/).length : 0;
-            if (actual != expected)
-                return L('%s: expected %s values, got %s').replace('%s', reg[R_ID])
-                        .replace('%s', expected).replace('%s', actual);
-        }
-        // pack it into a scratch buffer: a value that is no number of its type is refused here,
+    for (let {reg, str} of inputs) {
+        // pack it once for the check: a value that is no number of its type is refused here,
         // with the register named, before the read-before-write round trip
         try {
-            let buf = new Uint8Array(size * count);
-            for (let n = 0; n < count; n++)
-                str2reg(buf, size * n, reg[R_FMT], reg[R_SHOW], str, n);
+            box2dat(reg, str);
         } catch (err) {
             return `${reg[R_ID]}: ${err.message || err}`;
         }
@@ -761,8 +791,8 @@ function set_input_bg(rw='r', idx, bg) {
 }
 
 export {
-    fmt_size, reg2str, reg_fill_one, rbw_refresh, read_reg_val, str2reg, write_reg_val,
+    fmt_size, reg2str, reg_fill_one, rbw_refresh, read_reg_val, str2reg, box2dat, write_reg_val,
     reg_range_err, reg_range_tip,
-    reg_watch, reg_unwatch, reg_notify, reg_set_str,
+    reg_watch, reg_unwatch, reg_notify, reg_set_str, reg_not_dft,
     R_ADDR, R_LEN, R_FMT, R_SHOW, R_ID, R_DESC, R_RANGE
 };

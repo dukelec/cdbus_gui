@@ -73,6 +73,9 @@ The payload is encoded using the CDNET protocol. For detailed information, pleas
 ### Device Page
  - Displays registers for reading and writing.
  - Hover over a register to view its description, type, and default value.
+ - `Highlight Non-Default` marks every register whose value differs from its default. The defaults come from the device
+   with the first read, or from "dft" of the config; a register without a known default gets a light gray border. The
+   choice is remembered per device page.
  - Titles from "seps" of the config split the list into sections (System, Bus, PID, ...).
  - Registers are grouped for atomic R/W; groups can be edited freely.
  - `R` reads a group, `W` writes it. `Read All` / `Write All` act on all groups.
@@ -291,6 +294,9 @@ See [doc/api.md](doc/api.md) for the endpoints and how to use them.
         // registers the top bar starts out with
         "pin": ["tc_pos", "state"],
         
+        // optional, only for a device that cannot report its defaults: register -> default value
+        "dft": { "bus_cfg_mac": 0xfe, "tc_speed": 100000, "pid_pos_kp": 0.1, "string_test": "hello" },
+        
         // other languages: "list" for the register descriptions, "seps" for the section titles
         "trans": {
             "zh-CN": {
@@ -342,6 +348,7 @@ See [doc/api.md](doc/api.md) for the endpoints and how to use them.
  - "sets" holds the register group sets, each one a set to pick on the device page, with "r" for the read groups and "w" for the write groups, and either "show" or "hide" to pick the registers it lists (every register with neither), in the same `["first", "last"]` / `["name"]` form as the groups, and optionally a "list" of registers of its own; the first set is the default, the one a page starts with. You can leave them empty and edit via the UI (after editing, the browser debug window will print them, and `Update Config File` writes them into "sets").
  - "seps" puts a title over a section of the register list, keyed by the register the section starts with, a register a set brings of its own included. A title is left out while no register of its section is listed, and `""` gives a plain line.
  - "pin" is the set of registers the top bar of the device page starts out with; from then on the browser remembers what is pinned, so this is only the starting point, and what `Load Default` in `Button Edit` goes back to.
+ - "dft" gives the default values, by register name, for a device that cannot report them. It is optional: without it the page asks the device for them, once per read group. A request that gets no answer is repeated with the next read of the group, a frame may just have been lost; after 3 of them in a row (1 s each) the device is taken as one that has no defaults and is not asked again until the page is reloaded, and the banner at the top asks for a "dft" in the config. With "dft", even an empty `{}`, the device is never asked, whether it could answer or not, which also saves those 3 s, and a register "dft" does not name just has no default. A name the register list does not have is reported. A value is a number, a text the way the input box shows it, or a list of either for a register of several values: `[0x80, 0, 0xfe]` or `"80 00 fe"` for a "[B]" shown as bytes, and one entry per input box for a "{}" register, `[[0x100, 4], [0x222, 2]]` or `["0x0100 0x04", "0x0222 0x02"]`.
  - "trans" holds the texts in other languages, by language ("zh-CN", or "zh-TW" for any traditional Chinese), each one shaped like "reg": "list" has the register descriptions by register name, the registers a set brings of its own included, and "seps" the section titles. The page shows the ones of the language it runs in, and the English ones where there is none, so only a few may be translated. `tests/test_configs.py` checks that every name is known to the config.
  - The "x_fmt" of "plot" data corresponds to two packet formats:
    * "x1 a1 b1 a2 b2 …" – x-axis data is shared across groups. "H" denotes a uint16_t counter, incremented each loop; a number after "H" gives the delta to recover subsequent x values.

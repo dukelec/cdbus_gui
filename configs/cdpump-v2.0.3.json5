@@ -75,6 +75,7 @@
     
     "plot": {
         "mask": "dbg_raw_msk",
+        "sample_rate": 5000,
         "reg_overlay": [
             // addr, ofs, len, type, name
             //[0x1234, 8, 4, "f", "name"],
@@ -95,10 +96,6 @@
                         for (let i = 0; i < 5; i++) \
                             a += _d[3].at(-1-i);    \
                         return a / 5;"
-                },
-                "fft": {
-                    "sample_rate": 5000,
-                    "size": 4096
                 }
             }
         ]

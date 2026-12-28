@@ -10,6 +10,7 @@ import { escape_html, date2num, val2hex, dat2str, dat2hex, hex2dat, readable_flo
 import { CDWebSocket } from '../utils/cd_ws.js?v=__V__';
 import { csa, alloc_port, save_cfg_file, show_banner, show_cfg_error, PIN_SVG,
          topbar_slot, topbar_take, topbar_give_back } from '../common.js?v=__V__';
+import { plot_cursor_plugin, plot_cursor_controls } from './plot_cursor.js?v=__V__';
 import { wheelZoomPlugin, touchZoomPlugin } from './plot_zoom.js?v=__V__';
 import { plot_fft_init, plot_fft_deinit, plot_fft_cal } from './plot_fft.js?v=__V__';
 import { plot_reg_w_init, plot_reg_w, cfg_reg_slots } from './plot_reg_w.js?v=__V__';
@@ -401,13 +402,18 @@ async function dbg_raw_service() {
 
 
 function make_chart(idx, name, series) {
+    // one for all the charts a plot goes through, a rebuilt one keeps the cursors
+    const cursors = csa.plot.cursors[idx] ||= plot_cursor_plugin(document.getElementById(`plot${idx}_box`),
+        () => csa.plot.plot_fft_en[idx], () => csa.cfg.plot.sample_rate);
+    let y_reset = false;
     let opts = {
         title: name,
         width: 1200,
         height: 300,
         plugins: [
             wheelZoomPlugin({factor: 0.90}),
-            touchZoomPlugin()
+            touchZoomPlugin(),
+            cursors
         ],
         cursor: {
             drag: { x: false, y: false, setScale: false }
@@ -422,13 +428,22 @@ function make_chart(idx, name, series) {
                 time: false,
             },
             y: {
+                // called ahead of range(): reset is set for new data and a double click, not for a zoom
+                auto(u, reset) {
+                    y_reset = reset;
+                    return true;
+                },
                 range(u, dataMin, dataMax) {
                     if (dataMin == null)
-                        return [0, 100];
-                    if (dataMin == dataMax)
-                        return [dataMin-50, dataMax+50];
-                    return [dataMin, dataMax];
-                    //return uPlot.rangeNum(dataMin, dataMax, 0.1, true);
+                        [dataMin, dataMax] = [0, 100];
+                    else if (!u.data[0].length) // a zoom on an empty plot comes by here too
+                        return [dataMin, dataMax];
+                    else if (dataMin == dataMax)
+                        [dataMin, dataMax] = [dataMin-50, dataMax+50];
+                    if (y_reset)
+                        [dataMin, dataMax] = cursors.y_range(dataMin, dataMax);
+                    let margin = (dataMax - dataMin) * 0.04; // off the edges
+                    return [dataMin - margin, dataMax + margin];
                 },
                 //auto: false,
             }
@@ -569,6 +584,7 @@ async function plot_set_one_en(i, en) {
 // straight from the config file, for "Load Default"
 let plot_dft = [];      // per plot {label, cal}
 let overlay_dft = null; // reg_overlay, shared by all plots
+let rate_dft = null;    // sample_rate, shared by all plots
 let plot_cfg_idx = 0;   // plot the channel dialog is editing
 
 
@@ -660,10 +676,11 @@ function each_line(txt) {
 }
 
 // A formula may span lines: the follow up lines are indented, the way a
-// continuation is written in a config file that has room for it.
+// continuation is written in a config file that has room for it. The blanks around it are
+// left out like txt2cal does: they are no change to write back.
 function cal2txt(cal) {
     return Object.entries(cal || {}).map(([k, v]) => {
-        let lines = String(v).split('\n');
+        let lines = String(v).trim().split('\n');
         // a body that opens with a comment would read as if the whole formula
         // were commented out, so leave the name line bare in that case
         let head = lines[0].startsWith('//') ? '' : lines.shift();
@@ -750,6 +767,35 @@ function txt2overlay(txt) {
     return ret;
 }
 
+// an empty box is the one of the config file
+function txt2rate(txt) {
+    let rate = txt.trim() ? Number(txt) : rate_dft;
+    if (txt.trim() && !(rate > 0 && Number.isFinite(rate)))
+        throw new Error(L('the sample rate must be a positive number, got: %s').replace('%s', txt));
+    return rate;
+}
+
+async function plot_dev_rate() {
+    return await csa.db.get('tmp', `${csa.arg.name}/plot.rate`) || rate_dft;
+}
+
+// One config may serve products that differ in the sample rate, so what is set here is kept
+// for this device only, and does not go into the file with the other settings.
+async function plot_set_rate(rate) {
+    if (rate === csa.cfg.plot.sample_rate)
+        return;
+    csa.cfg.plot.sample_rate = rate;
+    await csa.db.set('tmp', `${csa.arg.name}/plot.rate`, rate === rate_dft ? null : rate);
+    for (let i = 0; i < csa.cfg.plot.plots.length; i++) {
+        if (csa.plot.plot_fft_en[i]) {
+            csa.plot.cursors[i].reset(); // they are at frequencies of the old one
+            await plot_update(i);
+        } else {
+            csa.plot.plots[i].redraw(false); // the cursors read the new times, the view stays
+        }
+    }
+}
+
 function same_as_dft(idx) {
     let c = csa.cfg.plot.plots[idx];
     let d = plot_dft[idx];
@@ -778,13 +824,26 @@ function plot_cfg_hint(idx) {
         (same_as_dft(idx) ? '' : `, ${L('modified')}`);
 }
 
+// the boxes of the dialog but the sample rate, as text of the config in use
+function plot_cfg_texts(idx) {
+    let c = csa.cfg.plot.plots[idx];
+    return { label: (c.label || []).join('\n'), cal: cal2txt(c.cal), ovl: overlay2txt(csa.cfg.plot.reg_overlay) };
+}
+
+// nothing to build the plot anew for, which drops its samples. As text, for a long formula
+// read back from its box is not quite what the config file has
+function plot_cfg_same(idx) {
+    return Object.entries(plot_cfg_texts(idx)).every(([k, v]) => document.getElementById(`plot_cfg_${k}`).value === v);
+}
+
 function plot_cfg_open(idx) {
     plot_cfg_idx = idx;
-    let c = csa.cfg.plot.plots[idx];
     document.getElementById('plot_cfg_title').innerText = `Plot${idx} ${L('Channels')}`;
-    document.getElementById('plot_cfg_label').value = (c.label || []).join('\n');
-    document.getElementById('plot_cfg_cal').value = cal2txt(c.cal);
-    document.getElementById('plot_cfg_ovl').value = overlay2txt(csa.cfg.plot.reg_overlay);
+    let rate_box = document.getElementById('plot_cfg_rate');
+    rate_box.value = csa.cfg.plot.sample_rate ?? '';
+    rate_box.placeholder = rate_dft ?? ''; // what an empty box stands for
+    for (let [k, v] of Object.entries(plot_cfg_texts(idx)))
+        document.getElementById(`plot_cfg_${k}`).value = v;
     document.getElementById('plot_cfg_err').innerText = '';
     plot_cfg_hint(idx);
     document.getElementById('plot_cfg_modal').classList.add('is-active');
@@ -848,16 +907,20 @@ function plot_cfg_diff() {
     return vals;
 }
 
-async function plot_cfg_apply(label, cal, overlay) {
+async function plot_cfg_apply(label, cal, overlay, rate) {
     let idx = plot_cfg_idx;
+    let only_rate = rate !== csa.cfg.plot.sample_rate && plot_cfg_same(idx);
     let err_elm = document.getElementById('plot_cfg_err');
     let btns = ['plot_cfg_apply', 'plot_cfg_def', 'plot_cfg_file']
                .map(x => document.getElementById(x));
     err_elm.innerText = '';
     btns.forEach(b => b.disabled = true);
     try {
-        await plot_apply_cfg(idx, label, cal, overlay);
-        await plot_cfg_save();
+        await plot_set_rate(rate);
+        if (!only_rate) {
+            await plot_apply_cfg(idx, label, cal, overlay);
+            await plot_cfg_save();
+        }
         document.getElementById('plot_cfg_modal').classList.remove('is-active');
     } catch (err) {
         err_elm.innerText = `${err.message || err}`;
@@ -928,6 +991,7 @@ async function plot_reconfig(idx, label, cal) {
     csa.plot.parse_error_reported[idx] = false;
     csa.plot.cal_error_reported[idx] = false;
     document.getElementById(`plot${idx}_parse_error`).style.display = 'none';
+    csa.plot.cursors?.[idx]?.reset(); // the samples are gone too
     csa.plot.plots[idx].destroy();
     csa.plot.plots[idx] = make_chart(idx, `Plot${idx}`, series);
 
@@ -940,6 +1004,7 @@ async function plot_reconfig(idx, label, cal) {
 }
 
 function plot_clear_dat(i) {
+    csa.plot.cursors?.[i]?.reset();
     for (let s = 0; s < csa.plot.dat[i].length; s++)
         csa.plot.dat[i][s] = [];
     plot_set_dat(i, csa.plot.dat[i]);
@@ -948,14 +1013,24 @@ function plot_clear_dat(i) {
 
 // the samples of an exported file, as many series as this page has: a plot or series the file
 // lacks starts empty, each with an array of its own (one shared [] took the samples of every
-// one of them once the device sent more), one the page lacks is left out
-function plot_import_dat(dat) {
+// one of them once the device sent more), one the page lacks is left out. The cursors and
+// the sample rate are beside the samples in the file, earlier versions have none and ignore them.
+// The rate is the one of these samples, it is not kept for the device
+async function plot_import_dat(dat, file = {}) {
+    csa.cfg.plot.sample_rate = file.plot_rate || await plot_dev_rate();
     for (let i = 0; i < csa.plot.plots.length; i++) {
         let src = Array.isArray(dat[i]) ? dat[i].slice(0, csa.plot.dat[i].length) : [];
         while (src.length < csa.plot.dat[i].length)
             src.push([]);
         csa.plot.dat[i] = src;
-        plot_set_dat(i, csa.plot.dat[i]);
+        let saved = file.plot_cursors?.[i];
+        if (saved)
+            csa.plot.plot_fft_en[i] = document.getElementById(`plot${i}_fft`).checked = saved.fft;
+        csa.plot.cursors[i].load(saved); // ahead of the samples, for the y range
+        if (csa.plot.plot_fft_en[i])
+            await plot_update(i);
+        else
+            plot_set_dat(i, csa.plot.dat[i]);
     }
 }
 
@@ -1104,6 +1179,10 @@ async function init_plot() {
                     <button class="delete" id="plot_cfg_close"></button>
                 </header>
                 <section class="modal-card-body" style="padding: 1rem;">
+                    <div style="margin-bottom: 0.6rem;">${L('Sample rate (Hz)')}:
+                        <input type="text" size="12" id="plot_cfg_rate">
+                        <span class="is-size-7">${L('counts of x per second, shared by all plots, kept for this device only')}</span>
+                    </div>
                     <div style="margin-bottom: 0.3rem;">${L('Channels')}:
                         <span class="is-size-7">${L('one per line, the first is the x axis')}</span>
                         | <span class="is-size-7" id="plot_cfg_hint"></span>
@@ -1150,8 +1229,9 @@ async function init_plot() {
             '"i_term": "pid_pos_ki", 24, 4, "f"\n' +
             '"pid_dbg": 0x0150, 0, 12, "i,f,i"';
     document.getElementById('plot_cfg_apply').onclick = async () => {
-        let label, cal, ovl;
+        let label, cal, ovl, rate;
         try {
+            rate = txt2rate(document.getElementById('plot_cfg_rate').value);
             label = txt2label(document.getElementById('plot_cfg_label').value);
             cal = txt2cal(document.getElementById('plot_cfg_cal').value);
             ovl = txt2overlay(document.getElementById('plot_cfg_ovl').value);
@@ -1159,15 +1239,16 @@ async function init_plot() {
             document.getElementById('plot_cfg_err').innerText = `${err.message || err}`;
             return;
         }
-        await plot_cfg_apply(label, cal, ovl);
+        await plot_cfg_apply(label, cal, ovl, rate);
     };
-    // apply what is in the boxes, then push every change into the config file
+    // apply what is in the boxes, then push every change but the sample rate into the config file
     document.getElementById('plot_cfg_file').onclick = async () => {
         let err_elm = document.getElementById('plot_cfg_err');
         let btns = ['plot_cfg_apply', 'plot_cfg_def', 'plot_cfg_file']
                    .map(x => document.getElementById(x));
-        let label, cal, ovl;
+        let label, cal, ovl, rate;
         try {
+            rate = txt2rate(document.getElementById('plot_cfg_rate').value);
             label = txt2label(document.getElementById('plot_cfg_label').value);
             cal = txt2cal(document.getElementById('plot_cfg_cal').value);
             ovl = txt2overlay(document.getElementById('plot_cfg_ovl').value);
@@ -1178,7 +1259,9 @@ async function init_plot() {
         err_elm.innerText = '';
         btns.forEach(b => b.disabled = true);
         try {
-            await plot_apply_cfg(plot_cfg_idx, label, cal, ovl);
+            await plot_set_rate(rate);
+            if (!plot_cfg_same(plot_cfg_idx))
+                await plot_apply_cfg(plot_cfg_idx, label, cal, ovl);
             let vals = plot_cfg_diff();
             if (!vals.length) {
                 err_elm.innerText = L('The config file already matches, nothing to save.');
@@ -1202,9 +1285,9 @@ async function init_plot() {
             plot_cfg_hint(plot_cfg_idx);
         }
     };
-    // restores the three boxes of this dialog: the channels and formulas of
-    // this plot, and the overlay list, which is shared and so goes back for
-    // everyone. The other plots keep the channels they were given.
+    // restores the boxes of this dialog: the channels and formulas of this
+    // plot, and the sample rate and the overlay list, which are shared and so
+    // go back for everyone. The other plots keep the channels they were given.
     document.getElementById('plot_cfg_def').onclick = async () => {
         let idx = plot_cfg_idx;
         let d = plot_dft[idx];
@@ -1214,6 +1297,7 @@ async function init_plot() {
         err_elm.innerText = '';
         btns.forEach(b => b.disabled = true);
         try {
+            await plot_set_rate(rate_dft);
             await plot_apply_cfg(idx, d.label, d.cal || null, overlay_dft);
             await plot_cfg_save();
             plot_cfg_open(idx); // show what is applied now, stay open
@@ -1230,8 +1314,11 @@ async function init_plot() {
     const less_len = 5000;
     plot_dft = [];
     overlay_dft = csa.cfg.plot.reg_overlay;
+    rate_dft = csa.cfg.plot.sample_rate;
+    csa.cfg.plot.sample_rate = await plot_dev_rate();
     let saved = await csa.db.get('tmp', `${csa.arg.name}/plot.cfg`);
     csa.plot.plots = [];
+    csa.plot.cursors = [];
     csa.plot.dat = [];
     csa.plot.cal_fn = [];
     csa.plot.plot_max_len = [];
@@ -1303,7 +1390,7 @@ async function init_plot() {
     for (let i = 0; i < csa.cfg.plot.plots.length; i++) {
         let html = `
             <div class="plot_box" id="plot${i}_box">
-            <div class="is-inline-flex" style="align-items: center; gap: 0.3rem; margin: 5px 0;">
+            <div class="is-inline-flex" style="align-items: center; flex-wrap: wrap; gap: 0.3rem; margin: 5px 0;">
                 <label class="checkbox"><input type="checkbox" id="plot${i}_en"> ${L('Enable')} Plot${i}</label>
                 | ${L('Depth')}: <input type="text" size="8" placeholder="${max_len}" id="plot${i}_len" value="${max_len}">
                 ${L('Realtime')} <input type="checkbox" id="plot${i}_less" checked>:
@@ -1312,6 +1399,7 @@ async function init_plot() {
                 <button class="button is-small" id="plot${i}_cfg">${L('Channels')}</button>
                 <button class="button is-small" id="plot${i}_clear">${L('Clear')}</button>
                 <button class="button is-small" id="plot${i}_re_cal">${L('Re-Calc')}</button>
+                <button type="button" class="button is-small" data-cursor-toggle aria-pressed="false">${L('Cursors')}</button>
                 <span class="topbar_pin" id="plot${i}_pin"
                       title="${L('Keep in the top bar')}">${PIN_SVG}</span>
             </div>
@@ -1319,6 +1407,7 @@ async function init_plot() {
                 <button class="delete" aria-label="close"></button>
                 Plot${i}: ${L('Invalid incoming data was ignored. Further errors will not be shown repeatedly.')}
             </div>
+            ${plot_cursor_controls()}
             <div id="plot${i}" class="resizable"></div>
             </div>
         `;
@@ -1348,6 +1437,7 @@ async function init_plot() {
             await plot_update(i);
         };
         document.getElementById(`plot${i}_fft`).onchange = async () => {
+            csa.plot.cursors[i].reset();
             csa.plot.plot_fft_en[i] = document.getElementById(`plot${i}_fft`).checked;
             await plot_update(i);
         };
@@ -1375,7 +1465,11 @@ async function init_plot() {
     csa.plot.reconfig = plot_apply_cfg;
     csa.plot.save_cfg = plot_cfg_save;
 
-    csa.plot.dat_export = () => { return csa.plot.dat; };
+    csa.plot.dat_export = file => {
+        file.plot_cursors = csa.plot.cursors.map(c => c.save());
+        file.plot_rate = csa.cfg.plot.sample_rate ?? null;
+        return csa.plot.dat;
+    };
     csa.plot.dat_import = plot_import_dat;
 }
 

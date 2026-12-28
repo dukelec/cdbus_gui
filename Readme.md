@@ -124,6 +124,14 @@ The payload is encoded using the CDNET protocol. For detailed information, pleas
 <img src="doc/p3.avif">  
 
 #### Waveform Plots:
+
+ - `Cursors` opens the cursor bar of a plot. `+ Pair` adds two cursors of that axis within the view, `+ Single` one, as many as needed: X1, X2, Y1, ...
+ - Drag a cursor by its line or flag, or move the focused one with the arrow keys (`Shift`: ten steps at a time). The `A` or `B` of a pair, or the name of a single one, places that cursor with the next click on the plot; the `×` or `Delete` removes the single one or the whole pair. `Esc` ends the placement, a click on the plot lets go of the focused cursor.
+ - With `Snap` on, X cursors go from sample to sample and a Y cursor sticks to the samples of the selected channel near the pointer, a peak for example. Off, or with no samples there, both move freely, and an X cursor reads the sample nearest to it. `Shade` colors the interval of each pair.
+ - Each pair shows B minus A: the time (the frequency with FFT on) and the change of the selected channel, for Y the levels of A and B come first; a single cursor shows where it is and the value there. `Details` lists all the channels at every X cursor, hidden ones dimmed, and the reciprocal of the time, which is the signal frequency if A and B are one cycle apart. `Interval stats` gives min, max, peak-to-peak, mean and RMS of the selected channel for every X pair.
+ - `Zoom to Cursors` fills the plot with what the cursors span, X, Y or both. With X cursors alone, Y fits the data in view. A double-click on the plot shows everything again.
+ - With new data and on a double-click the Y range fits the data and keeps the Y cursors in view, a zoom by hand does not: put them where the range should not get smaller, and a quiet signal is not blown up.
+ - The time needs the sample rate, from the config ("sample_rate" below) or set under `Channels`; without it the differences are in counts.
  - Supports real-time display and long data recording, including FFT visualization.
  - Supports multiple windows with adjustable sizes.
  - Mouse wheel with `Shift` or `Ctrl` scales the `X` or `Y` axis; by default, both axes scale together.
@@ -152,7 +160,7 @@ The payload is encoded using the CDNET protocol. For detailed information, pleas
 #### IAP and Data Import/Export:
  - IAP supports readback verification, device-side CRC validation, or no validation.
  - IAP supports Intel HEX files with multiple segments.
- - Register data, log outputs, and waveform data can be exported and imported together (in MessagePack format).
+ - Register data, log outputs, and waveform data with its cursors and sample rate can be exported and imported together (in MessagePack format). An imported sample rate is for the open page only, the one of the device is back after a reload.
  - Waveform data can also be exported as CSV for AI analysis, with selectable plot, series, X range, decimation step, and significant digits to save tokens.
 
 
@@ -311,6 +319,7 @@ See [doc/api.md](doc/api.md) for the endpoints and how to use them.
     
     "plot": {
         "mask": "dbg_raw_msk",
+        "sample_rate": 5000,
         "reg_overlay": [
             // addr, ofs, len, type, name
             //[0x1234, 8, 4, "f", "name"],
@@ -327,10 +336,7 @@ See [doc/api.md](doc/api.md) for the endpoints and how to use them.
                 "cal": {
                     "pos_err": "_d[4].at(-1) - _d[3].at(-1)" // data4 - data3
                 },
-                "fft": {
-                    "sample_rate": 5000,
-                    "size": 4096
-                }
+                "fft": { "size": 4096 } // optional, this is the default
             }, {
                 "cfg_reg": "dbg_raw[1]",
                 "x_fmt": "H1",
@@ -353,6 +359,7 @@ See [doc/api.md](doc/api.md) for the endpoints and how to use them.
  - The "x_fmt" of "plot" data corresponds to two packet formats:
    * "x1 a1 b1 a2 b2 …" – x-axis data is shared across groups. "H" denotes a uint16_t counter, incremented each loop; a number after "H" gives the delta to recover subsequent x values.
    * "x1 a1 b1 x2 a2 b2 …" – each data set has its own x value, suitable for variable loop periods.
+ - "sample_rate" of "plot" is how many counts of x make a second, one value for all the plots: a plot with "H5" takes a sample every 5 counts, its FFT is worked out with a fifth of it. The FFT and the times at the plot cursors need it. One config may serve products that differ in it: put the usual value here and set the other ones under `Channels` on the device page, where they are kept for that device, and are left out of `Update Config File`.
 
 
 ### More Info

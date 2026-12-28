@@ -182,6 +182,7 @@ class RecorderTests(unittest.TestCase):
                 f'print(rec.start())\n'
                 f'for n in range(3000): rec.frame(bytes([n & 0xff]) * 60, outbound=False)\n'
                 f'rec.mark("bye")\n'
+                f'signal.signal(signal.SIGINT, signal.default_int_handler)\n'  # ignored in a background job
                 f'signal.raise_signal(signal.SIGINT)\n'
                 f'time.sleep(5)\n')
         out = subprocess.run([sys.executable, '-c', prog, self.td.name], capture_output=True, text=True, timeout=30)

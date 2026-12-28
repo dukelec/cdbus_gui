@@ -132,6 +132,7 @@
     
     "plot": {
         "mask": "dbg_raw_en",
+        "sample_rate": 5000,
         "reg_overlay": [
             // addr, ofs, len, type, name
             //[0x1234, 8, 4, "f", "name"],
@@ -145,10 +146,6 @@
                 "label": ["N", "tp_pos", "tp_state", "tgt_pos", "meas_pos", "tp_vel_out"],
                 "cal": {
                     "pos_err": "_d[4].at(-1) - _d[3].at(-1)" // data4 - data3
-                },
-                "fft": {
-                    "sample_rate": 5000,
-                    "size": 4096
                 }
             }, {
                 "cfg_reg": "dbg_raw",

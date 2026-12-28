@@ -57,7 +57,7 @@ function export_data() {
     for (let p of csa.plugins) {
         console.log(`export: p: ${p}`);
         if ('dat_export' in csa[p]) {
-            exp_dat[p] = csa[p].dat_export();
+            exp_dat[p] = csa[p].dat_export(exp_dat);
         }
     }
     
@@ -100,7 +100,7 @@ function import_data() {
             for (let p of csa.plugins) {
                 console.log(`import: p: ${p}`);
                 if ('dat_import' in csa[p] && prj[p] != null) { // a file from a page without this plugin
-                    csa[p].dat_import(prj[p]);
+                    await csa[p].dat_import(prj[p], prj);
                 }
             }
             

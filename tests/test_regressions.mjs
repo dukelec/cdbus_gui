@@ -479,11 +479,12 @@ test('a read that spans a write group renews its read-before-write bytes, a shor
     assert.equal(elm['reg.a'].style.background, '#F5B7B180');
 });
 
-test('importing a file with fewer series gives each missing one an array of its own', () => {
-    const csa = { plot: { fmt: ['B.B'], brk: [[]], raw: [[]], plots: [{ setData() {} }], dat: [[[], [], [], []]] } };
+test('importing a file with fewer series gives each missing one an array of its own', async () => {
+    const csa = { arg: {}, db: { get: async () => null }, cfg: { plot: {} }, plot: { fmt: ['B.B'], brk: [[]], raw: [[]], plots: [{ setData() {} }], dat: [[[], [], [], []]],
+        plot_fft_en: [false], cursors: [{ load() {} }] } };
     const ctx = context({ ...constants, csa });
     vm.runInContext(source('html/plugins/reg_rw.js') + source('html/plugins/plot.js'), ctx);
-    vm.runInContext('plot_import_dat([[[1, 2], [3, 4]]])', ctx);
+    await vm.runInContext('plot_import_dat([[[1, 2], [3, 4]]])', ctx);
     csa.plot.dat[0][2].push(9);
     assert.equal(JSON.stringify(csa.plot.dat[0]), '[[1,2],[3,4],[9],[]]'); // (vm arrays are of another realm)
 });
@@ -781,4 +782,409 @@ test('Load Default in Button Edit puts the pins back to the config file as well'
     assert.deepEqual(pinned, { a: true, b: false });
     assert.equal(store['n/reg.pin'], null);
     assert.equal(JSON.stringify(csa.reg.reg_r), '[[0,2]]');
+});
+
+// The cursor bar on a DOM and a chart just big enough for it: 100 x 100 px, one unit per px,
+// the plot 10 px from the left, a sample every 25 px.
+function cursor_bar(rate = 11718.75) {
+    const doc = {};
+    class Node {
+        dataset = {}; events = {}; fields = {}; children = []; hidden = false; textContent = '';
+        style = { setProperty(key, value) { this[key] = value; } };
+        clientWidth = 100; clientHeight = 100;
+        get rows() { return this.children; }
+        get cells() { return this.children; }
+        querySelector(selector) { return this.fields[selector] ||= new Node(); }
+        setAttribute(key, value) { this[key] = String(value); }
+        addEventListener(type, callback) { this.events[type] = callback; }
+        append(...nodes) { nodes.forEach(node => { node.remove(); node.parent = this; this.children.push(node); }); }
+        before(node) { this.siblings = [...(this.siblings || []).filter(other => other !== node), node]; }
+        remove() { if (this.parent) this.parent.children = this.parent.children.filter(node => node !== this); }
+        replaceChildren(...nodes) { this.children = nodes; }
+        contains(node) { return this.children.includes(node); }
+        getBoundingClientRect() { return { left: 10, top: 0, width: 100, height: 100 }; }
+        setPointerCapture() {}
+        focus() { doc.activeElement = this; }
+        blur() { doc.activeElement = null; }
+    }
+    doc.createElement = () => new Node();
+    const box = new Node(), tools = box.querySelector('[data-cursor-tools]');
+    const bar = key => tools.querySelector(`[data-${key}]`);
+    for (const key of ['details', 'stats'])
+        bar(key).hidden = true;
+    bar('snap').checked = bar('shade').checked = true;
+    Object.assign(bar('channel'), { value: '1', selectedOptions: [] });
+    const chart = {
+        data: [[0, 25, 50, 75, 100], [10, null, 30, 40, 50], [0, 1, 3, 7, 9]],
+        series: [{ label: 'N' }, { label: 'position' }, { label: 'current' }],
+        scales: { x: { min: 0, max: 100 }, y: { min: 0, max: 100 } },
+        valToPos: (value, axis) => axis === 'y' ? 100 - value : value,
+        posToVal: (pos, axis) => axis === 'y' ? 100 - pos : pos,
+        posToIdx: pos => Math.max(0, Math.min(chart.data[0].length - 1, Math.round((pos - (chart.data[0][0] || 0)) / 25))),
+        setScale(axis, { min, max }) { this.scales[axis] = { min, max }; },
+        setCursor(at) { this.cursor = at; },
+        batch: fn => fn(), over: new Node()
+    };
+    const ctx = context({ box, chart, spectrum: false, rate, document: doc,
+        Option: function (text, value) { Object.assign(this, { text, value }); } });
+    vm.runInContext(source('html/plugins/plot_cursor.js') +
+        '; const cursors = plot_cursor_plugin(box, () => spectrum, () => rate); cursors.hooks.ready(chart); cursors', ctx);
+    const event = (x, y = 0) => ({ button: 0, pointerId: 1, isPrimary: true, clientX: x + 10, clientY: y, stopPropagation() {} });
+    const overlay = chart.over.children[0];
+    box.querySelector('[data-cursor-toggle]').onclick();
+    return {
+        ctx, chart, bar, overlay, doc, box,
+        run: code => vm.runInContext(code, ctx),
+        draw: () => vm.runInContext('cursors.hooks.draw()', ctx),
+        add: (axis, count = 2) => bar(`add="${axis}${count}"`).onclick(),
+        nodes: name => overlay.children.filter(node => node.className === name),
+        line: name => overlay.children.find(node => node.dataset.name === name),
+        value: name => Number(overlay.children.find(node => node.dataset.name === name)['aria-valuenow']),
+        button: (name, i) => bar('guide').siblings.find(panel => panel.children[0].textContent === name).children[i],
+        reading: name => overlay.children.find(node => node.dataset.axis && node.children[0]?.textContent.startsWith(name + ' '))
+            .children[0].textContent,
+        click(x, y) { chart.over.events.pointerdown(event(x, y)); chart.over.events.pointerup(event(x, y)); },
+        drag(name, from, to) {
+            const line = this.line(name);
+            line.onpointerdown(event(...from));
+            line.onpointermove(event(...to));
+            line.onpointerup(event(...to));
+        },
+        key: (line, key, shiftKey = false) => line.onkeydown({ key, shiftKey, preventDefault() {}, stopPropagation() {} }),
+        table: key => bar(key).rows.map(row => row.cells.map(cell => cell.textContent).join(' ').trim()),
+        event
+    };
+}
+
+test('cursor pairs are added in view, dragged, moved by keys and removed', () => {
+    const t = cursor_bar();
+    assert.match(t.bar('guide').textContent, /^Add cursors/);
+    t.add('x');
+    assert.deepEqual([t.value('X1A'), t.value('X1B')], [25, 75]);
+    assert.equal(t.bar('guide').textContent, '');
+    t.drag('X1A', [27, 5], [54, 5]);        // grabbed 2 px off the line, snaps to the sample at 50
+    assert.equal(t.value('X1A'), 50);
+    assert.deepEqual({ ...t.chart.cursor }, { left: 54, top: 5 });  // the legend and the wheel follow
+    t.line('X1A').onpointermove({ ...t.event(130, -20), pointerId: 2 });
+    assert.deepEqual([{ ...t.chart.cursor }, t.value('X1A')], [{ left: 100, top: 0 }, 50]);
+    t.key(t.line('X1A'), 'ArrowLeft');
+    assert.equal(t.value('X1A'), 25);
+    t.key(t.line('X1A'), 'ArrowRight', true);
+    assert.equal(t.value('X1A'), 100);
+    t.drag('X1A', [100, 5], [0, 5]);
+
+    t.add('y');
+    assert.deepEqual([t.value('Y1A'), t.value('Y1B')], [25, 75]);
+    assert.equal(t.reading('Y1'), 'Y1 Δ50');
+    assert.equal(t.bar('guide').siblings[1].children.at(-1).textContent, '25, 75, Δ50');
+    t.key(t.line('Y1B'), 'ArrowDown', true);
+    assert.equal(t.value('Y1B'), 65);
+    assert.deepEqual(t.nodes('cursor-band').map(({ style: s }) => [s.left, s.width, s.top, s.height]),
+                     [['0px', '75px', undefined, undefined], [undefined, undefined, '35px', '40px']]);
+
+    // a second pair is not right on the first, the lowest free number is taken again
+    t.add('y');
+    assert.deepEqual([t.value('Y2A'), t.value('Y2B')].map(Math.round), [29, 79]);
+    assert.deepEqual(['Y1A', 'Y2A'].map(name => t.line(name).style['--at']).sort(), ['39px', '3px']);   // the flags side by side
+    const moving = t.line('Y1A');
+    moving.onpointerdown(t.event(5, 75));
+    t.key(moving, 'Delete');
+    moving.onpointermove(t.event(5, 50));   // removed while it was dragged, it stays removed
+    assert.equal(t.line('Y1A'), undefined);
+    assert.ok(t.line('Y2A') && t.line('X1A'));
+    t.add('y');
+    assert.ok(t.line('Y1A'));
+    assert.deepEqual(t.bar('guide').siblings.map(panel => panel.children[0].textContent).slice(-3), ['X1', 'Y1', 'Y2']);
+    t.bar('clear').onclick();
+    assert.deepEqual(t.overlay.children, []);
+});
+
+test('a click on the plot places the armed cursor, or lets go of the focused one', () => {
+    const t = cursor_bar();
+    t.add('x');
+    const b = t.button('X1', 2);
+    b.onclick();
+    assert.equal(b['aria-pressed'], 'true');
+    assert.equal(t.bar('guide').textContent, 'Click to place X1B');
+    t.chart.over.events.pointerdown(t.event(90));
+    t.chart.over.events.pointermove(t.event(40));   // a pan
+    t.chart.over.events.pointerup(t.event(90));
+    assert.equal(t.value('X1B'), 75);
+    t.click(98, 5);
+    assert.equal(t.value('X1B'), 100);
+    assert.equal(b['aria-pressed'], 'false');
+    assert.equal(t.doc.activeElement, t.line('X1B'));
+    t.click(52, 5);
+    assert.equal(t.doc.activeElement, null);
+    assert.equal(t.value('X1B'), 100);
+    b.onclick();
+    t.box.querySelector('[data-cursor-tools]').onkeydown({ key: 'Escape' });
+    t.click(52, 5);
+    assert.equal(t.value('X1B'), 100);
+    t.button('X1', 3).onclick();
+    assert.deepEqual(t.overlay.children, []);
+});
+
+test('Y cursors stick to samples of the selected channel, free without Snap', () => {
+    const t = cursor_bar();
+    t.add('y');
+    t.drag('Y1B', [75, 25], [75, 55]);
+    assert.equal(t.value('Y1B'), 40);       // the sample at 75, 5 px away
+    t.drag('Y1B', [75, 60], [75, 45]);
+    assert.equal(t.value('Y1B'), 55);       // none within 8 px
+    t.bar('snap').checked = false;
+    t.drag('Y1B', [75, 45], [75, 55]);
+    assert.equal(t.value('Y1B'), 45);
+    // X is free as well then and reads the sample nearest to it
+    t.add('x');
+    t.bar('expand').onclick();
+    t.drag('X1A', [25, 5], [10, 5]);
+    t.drag('X1B', [75, 5], [80, 5]);
+    assert.deepEqual(t.table('x-table').slice(0, 4), ['X1', 'A B B−A', 'X 10 80 70', 'position 10 40 30']);
+    t.key(t.line('X1A'), 'ArrowRight');
+    assert.equal(t.value('X1A'), 11);
+});
+
+test('X cursors are free where the plot has no samples, Snap or not', () => {
+    const t = cursor_bar(), data = t.chart.data;
+    t.chart.data = [[], [], []];
+    t.add('x');
+    t.add('y');
+    assert.deepEqual(['X1A', 'X1B', 'Y1A', 'Y1B'].map(name => t.value(name)), [25, 75, 25, 75]);
+    assert.equal(t.bar('guide').textContent, '');
+    t.drag('X1A', [25, 5], [33, 5]);
+    t.key(t.line('X1A'), 'ArrowRight');         // by pixels, there are no samples to go along
+    assert.equal(t.value('X1A'), 34);
+    t.bar('expand').onclick();
+    assert.deepEqual(t.table('x-table').slice(0, 4), ['X1', 'A B B−A', 'X 34 75 41', 'position — — —']);
+    t.chart.data = data;                        // data came in
+    t.draw();
+    assert.equal(t.table('x-table')[3], 'position — 40 —');
+    t.drag('X1A', [34, 5], [40, 5]);
+    assert.equal(t.value('X1A'), 50);
+    t.chart.data = [[50, 75, 100], [1, 2, 3], [4, 5, 6]];
+    t.drag('X1A', [50, 5], [45, 5]);
+    assert.equal(t.value('X1A'), 50);           // 5 px off the first sample
+    t.drag('X1A', [50, 5], [20, 5]);
+    assert.equal(t.value('X1A'), 20);
+    assert.match(t.bar('guide').textContent, /^X1: .* not in the data shown/);
+});
+
+test('single cursors read where they are, next to pairs', () => {
+    const t = cursor_bar();
+    t.add('x', 1);
+    t.add('y', 1);
+    t.add('x');
+    const reading = i => t.bar('guide').siblings[i].children.at(-1).textContent;
+    assert.deepEqual([t.value('X1'), t.value('Y1'), t.value('X2A'), t.value('X2B')], [50, 50, 25, 75]);
+    assert.deepEqual([reading(0), reading(2)], ['50, position 30', '50']);
+    assert.deepEqual(t.nodes('cursor-band').map(band => band.hidden), [true, true, false]);
+    t.drag('X2A', [25, 5], [0, 5]);
+    assert.equal(reading(1), '6.4 ms, position Δ30');   // the change, where a single one has the value
+    t.bar('expand').onclick();
+    assert.deepEqual(t.table('x-table').slice(0, 4), ['X1 X2', 'A A B B−A', 'X 50 0 75 75', 'position 30 10 40 30']);
+    assert.deepEqual(t.bar('x-table').rows[0].cells.map(cell => cell.dataset.column), ['', 'A', 'A', 'B', 'diff']);
+    assert.deepEqual(t.table('y-table'), ['A', 'Y1 50']);
+    t.add('y');                             // B and the difference come with a pair
+    assert.deepEqual(t.table('y-table'), ['A B B−A', 'Y1 50', 'Y2 29 79 50']);
+    t.button('Y2', 3).onclick();
+    assert.deepEqual(t.table('y-table'), ['A', 'Y1 50']);
+    t.bar('scan').onclick();
+    assert.deepEqual(t.table('stats-table').slice(1).map(row => row.split(' ')[0]), ['X2']);
+    t.key(t.line('X2A'), 'Delete');         // the pair goes, the statistics have nothing left
+    assert.equal(t.line('X2B'), undefined);
+    assert.equal(t.bar('stats').hidden, true);
+    assert.deepEqual(t.table('x-table').at(-1), 'current 3');
+    assert.deepEqual(Array.from(t.run('cursors.y_range(60, 70)')), [50, 70]);
+});
+
+test('details and statistics have every X pair side by side and follow the data', () => {
+    const t = cursor_bar();
+    t.add('x');
+    t.drag('X1A', [25, 5], [0, 5]);
+    assert.equal(t.reading('X1'), 'X1 6.4 ms');
+    t.add('x');
+    t.drag('X2A', [25, 5], [50, 5]);
+    t.drag('X2B', [75, 5], [100, 5]);
+    t.bar('expand').onclick();
+    assert.deepEqual(t.table('x-table'), ['X1   X2', 'A B B−A A B B−A', 'X 0 75 75 50 100 50',
+        'position 10 40 30 30 50 20', 'current 0 7 7 3 9 6',
+        'Time difference   6.4 ms   4.26666667 ms', 'Interval reciprocal   156.25 Hz   234.375 Hz']);
+    assert.deepEqual(t.bar('x-table').rows.map(row => row.dataset.marked), [false, false, false, true, false, false, false]);
+    t.chart.series[2].show = false;
+    t.draw();
+    assert.equal(t.table('x-table')[4], 'current 0 7 7 3 9 6');    // hidden in the plot, dimmed here
+    assert.deepEqual(t.bar('x-table').rows.map(row => row.dataset.off), [false, false, false, false, true, false, false]);
+    delete t.chart.series[2].show;
+
+    t.bar('scan').onclick();
+    assert.deepEqual(t.table('stats-table').slice(1), ['X1 3 10 40 30 26.6666667 29.4392029', 'X2 3 30 50 20 40 40.824829']);
+    t.chart.data[1] = [10, null, 300, 40, 50];
+    t.draw();
+    assert.match(t.table('stats-table')[1], /^X1 3 10 300 290 /);
+    t.bar('channel').value = '2';
+    t.bar('channel').onchange();
+    assert.match(t.table('stats-table')[1], /^X1 4 0 7 7 /);
+
+    // counts without a sample rate; a frequency with the fft on
+    t.ctx.rate = undefined;
+    t.draw();
+    assert.equal(t.reading('X1'), 'X1 Δ75');
+    assert.match(t.bar('guide').textContent, /^No sample rate/);
+    t.ctx.spectrum = true;
+    t.draw();
+    assert.equal(t.reading('X1'), 'X1 Δ75');  // no sample rate, no Hz
+    t.ctx.rate = 11718.75;
+    t.draw();
+    assert.equal(t.reading('X1'), 'X1 75 Hz');
+});
+
+test('the Y range has the Y cursors in it, the zoom goes to what the cursors span', () => {
+    const t = cursor_bar();
+    const range = (min, max) => Array.from(t.run(`cursors.y_range(${min}, ${max})`));
+    assert.deepEqual(range(-1, 1), [-1, 1]);
+    t.add('y');                             // 25 and 75
+    assert.deepEqual(range(-1, 1), [-1, 75]);
+    assert.deepEqual(range(40, 50), [25, 75]);
+    assert.deepEqual(range(-200, 300), [-200, 300]);
+    t.bar('zoom').onclick();
+    assert.deepEqual(t.chart.scales, { x: { min: 0, max: 100 }, y: { min: 22, max: 78 } });
+    t.add('x');
+    t.bar('zoom').onclick();
+    assert.deepEqual(t.chart.scales, { x: { min: 22, max: 78 }, y: { min: 22, max: 78 } });
+    t.box.querySelector('[data-cursor-toggle]').onclick();
+    assert.deepEqual(range(40, 50), [40, 50]);  // not by cursors that are not shown
+});
+
+test('the Y cursors are in the range of new data and a double click, not in a zoom', () => {
+    const cursors = { y_range: (min, max) => [Math.min(min, -500), Math.max(max, 500)] };
+    const elm = { querySelector: () => null };
+    class uPlot { constructor(opts) { this.opts = opts; } static paths = { linear: () => () => {} }; }
+    const ctx = context({ uPlot, csa: { cfg: { plot: { plots: [{}] } }, plot: { cursors: [cursors], plot_fft_en: [false] } },
+        document: { getElementById: () => elm }, wheelZoomPlugin() {}, touchZoomPlugin() {} });
+    vm.runInContext(source('html/plugins/plot.js'), ctx);
+    const { y } = vm.runInContext("make_chart(0, 'Plot0', [{}, {}])", ctx).opts.scales;
+    const range = (reset, length, min, max) => {
+        assert.equal(y.auto({}, reset), true);
+        return Array.from(y.range({ data: [Array(length)] }, min, max), v => Number(v.toFixed(2)));
+    };
+    // 4 % above and below, whether the data or a cursor is the outermost
+    assert.deepEqual(range(true, 9, -1, 1), [-540, 540]);
+    assert.deepEqual(range(true, 9, -1000, 1000), [-1080, 1080]);
+    assert.deepEqual(range(false, 9, -1, 1), [-1.08, 1.08]);    // y fits the data after a zoom in x
+    assert.deepEqual(range(false, 9, 3, 3), [-51, 57]);
+    assert.deepEqual(range(true, 0, null, null), [-540, 540]);
+    assert.deepEqual(range(true, 0, 20, 30), [20, 30]);     // a zoom on an empty plot
+});
+
+test('a rebuilt chart keeps the cursors', () => {
+    const t = cursor_bar();
+    t.add('x');
+    t.run('cursors.hooks.destroy(); cursors.hooks.draw(); cursors.hooks.ready(chart)');
+    assert.deepEqual([t.value('X1A'), t.value('X1B')], [25, 75]);
+    assert.equal(t.overlay.hidden, false);
+});
+
+test('cursors are exported beside the samples and come back with them, in the view they were in', async () => {
+    const t = cursor_bar();
+    assert.equal(t.run('cursors.save()'), null);
+    t.add('x', 1);
+    t.add('x');
+    t.add('y');
+    t.button('X1', 1).onclick();            // X2 and Y1 are left, the numbers are kept
+    t.bar('channel').value = '2';
+    const saved = JSON.stringify(t.run('cursors.save()'));
+    assert.equal(saved, '{"fft":false,"channel":2,"groups":[{"axis":"x","number":2,"values":[25,75]},{"axis":"y","number":1,"values":[25,75]}]}');
+
+    const other = cursor_bar();
+    other.box.querySelector('[data-cursor-toggle]').onclick();  // closed
+    other.add('x');
+    other.run(`cursors.load(${saved})`);
+    assert.deepEqual([other.line('X1A'), other.value('X2B'), other.value('Y1A')], [undefined, 75, 25]);
+    assert.deepEqual([other.overlay.hidden, Number(other.bar('channel').value)], [false, 2]);
+    assert.equal(JSON.stringify(other.run('cursors.save()')), saved);
+    other.run('cursors.load(undefined)');   // a file without any
+    assert.equal(other.run('cursors.save()'), null);
+
+    const calls = [], fft = [{ checked: false }, { checked: true }];
+    const store = { 'n/plot.rate': 16000 }, cfg = { plot: { sample_rate: 16000 } };
+    const csa = { arg: { name: 'n' }, db: { get: async (_, key) => store[key] }, cfg, plot: { dat: [[[]], [[]]], brk: [], raw: [], fmt: ['H1.B', 'H1.B'], plot_fft_en: [false, true],
+        plots: [0, 1].map(i => ({ setData: () => calls.push(`data ${i}`) })),
+        cursors: [0, 1].map(i => ({ load: saved => calls.push(`load ${i} ${saved?.fft}`) })) } };
+    const ctx = context({ csa, calls, document: { getElementById: id => fft[id[4]] } });
+    vm.runInContext(source('html/plugins/plot.js') + '; plot_update = async i => { calls.push(`fft ${i}`); };', ctx);
+    await ctx.plot_import_dat([[[1]], [[2]]], { plot_cursors: [{ fft: true }, { fft: false }], plot_rate: 5000 });
+    assert.deepEqual(calls.splice(0), ['load 0 true', 'fft 0', 'load 1 false', 'data 1']);
+    assert.deepEqual(fft.map(box => box.checked), [true, false]);
+    assert.deepEqual([cfg.plot.sample_rate, store['n/plot.rate']], [5000, 16000]);  // for this page only
+    await ctx.plot_import_dat([[[1]], [[2]]]);      // from an earlier version, the view stays
+    assert.deepEqual(calls, ['load 0 undefined', 'fft 0', 'load 1 undefined', 'data 1']);
+    assert.equal(cfg.plot.sample_rate, 16000);      // not the one of the file before
+});
+
+test('the sample rate counts x: a grouped packet has a lower one for its fft', () => {
+    const plot = { sample_rate: 20000, plots: [{ x_fmt: 'H1' }, { x_fmt: 'H5' }, { x_fmt: 'H' }] };
+    const ctx = context({ csa: { cfg: { plot } } });
+    vm.runInContext(source('html/plugins/plot_fft.js'), ctx);
+    assert.deepEqual([0, 1, 2].map(i => ctx.plot_fft_rate(i)), [20000, 4000, 20000]);
+    delete plot.sample_rate;
+    assert.equal(ctx.plot_fft_rate(1), 1);
+});
+
+test('the channel dialog knows when nothing but the sample rate was changed', () => {
+    const boxes = {};
+    const plot = { reg_overlay: [[0x1234, 8, 4, 'f', 'name']],
+                   plots: [{ label: ['N', 'a'], cal: { avg: '    let a = 0;    return a;', c: '// x\nreturn 1;' } }, {}] };
+    const ctx = context({ csa: { cfg: { plot } }, document: { getElementById: id => boxes[id] ||= {} } });
+    vm.runInContext(source('html/plugins/plot.js'), ctx);
+    const open = idx => Object.entries(ctx.plot_cfg_texts(idx)).forEach(([k, v]) => { boxes[`plot_cfg_${k}`].value = v; });
+    ['label', 'cal', 'ovl'].forEach(k => { boxes[`plot_cfg_${k}`] = {}; });
+    for (const idx of [0, 1]) {
+        open(idx);
+        assert.equal(ctx.plot_cfg_same(idx), true);
+    }
+    for (const k of ['label', 'cal', 'ovl']) {
+        open(0);
+        boxes[`plot_cfg_${k}`].value += ' ';
+        assert.equal(ctx.plot_cfg_same(0), false);
+    }
+    open(0);
+    plot.plots[0].label = ['N', 'b'];   // taken while the dialog stays open
+    assert.equal(ctx.plot_cfg_same(0), false);
+});
+
+test('a formula that was not touched is not written back along with a label', () => {
+    const cal = { err: '_d[1].at(-1)', avg: '        let a = 0;      return a / 5; ' }; // continued lines in the file
+    const plots = [{ label: ['N', 'a'], cal }];
+    const ctx = context({ csa: { cfg: { plot: { plots } } }, dft: [{ label: ['N', 'a'], cal }] });
+    vm.runInContext(source('html/utils/helper.js') + source('html/plugins/plot.js') + '; plot_dft = dft;', ctx);
+    const read = txt => ctx.txt2cal(txt), txt = ctx.cal2txt(cal);
+    plots[0] = { label: ['N', 'a'], cal: read(txt) };
+    assert.equal(ctx.same_as_dft(0), true);
+    plots[0] = { label: ['N', 'b'], cal: read(txt) };
+    assert.deepEqual(Array.from(ctx.plot_cfg_diff(), v => v.path.at(-1)), ['label']);
+    plots[0] = { label: ['N', 'a'], cal: read(txt.replace('/ 5', '/ 6')) };
+    assert.deepEqual(Array.from(ctx.plot_cfg_diff(), v => v.path.at(-1)), ['cal']);
+});
+
+test('a sample rate set on the page is kept for the device, an empty box is the one of the file', async () => {
+    const store = {}, updated = [], reset = [], redrawn = [];
+    const csa = { arg: { name: 'n' }, db: { set: async (_, key, val) => { store[key] = val; } },
+        cfg: { plot: { sample_rate: 5000, plots: [{}, {}] } },
+        plot: { plot_fft_en: [false, true], cursors: [0, 1].map(i => ({ reset: () => reset.push(i) })),
+                plots: [0, 1].map(i => ({ redraw: paths => redrawn.push([i, paths]) })) } };
+    const ctx = context({ csa, updated });
+    vm.runInContext(source('html/plugins/plot.js') + '; rate_dft = 5000; plot_update = async i => { updated.push(i); };', ctx);
+    assert.equal(ctx.txt2rate(' 16000 '), 16000);
+    assert.equal(ctx.txt2rate(' '), 5000);
+    for (const bad of ['0', '-1', 'abc', 'Infinity'])
+        assert.throws(() => ctx.txt2rate(bad), /positive number/);
+    await ctx.plot_set_rate(5000);
+    assert.deepEqual([store, updated], [{}, []]);
+    await ctx.plot_set_rate(16000);
+    assert.equal(csa.cfg.plot.sample_rate, 16000);
+    // only a spectrum is worked out anew, the other plots keep their view
+    assert.deepEqual([store['n/plot.rate'], updated, reset, redrawn], [16000, [1], [1], [[0, false]]]);
+    await ctx.plot_set_rate(5000);
+    assert.equal(store['n/plot.rate'], null);
 });

@@ -97,24 +97,24 @@ async function plot_fft(idx, dat) {
 }
 
 
+// samples per second: sample_rate counts x, and a grouped packet ("H5") has a sample every 5.
+// Without one it is 1, the spectrum is in cycles per sample then
+function plot_fft_rate(idx) {
+    let { sample_rate, plots } = csa.cfg.plot;
+    return sample_rate / (parseInt(plots[idx].x_fmt.slice(1)) || 1) || 1;
+}
+
 async function plot_fft_cal(idx, plot_dat) {
-    const uplot = csa.plot.plots[idx];
     let fft_obj = csa.plot.plot_fft[idx];
     const out_len = fft_obj.size / 2 + 1;
-    const rate = fft_obj.sample_rate;
+    const rate = plot_fft_rate(idx);
     const freqs = new Array(out_len);
     for (let k = 0; k < out_len; k++)
         freqs[k] = k * rate / fft_obj.size;
     
     let fft_dat = [freqs];
-    for (let i = 1; i < plot_dat.length; i++) {
-        if (uplot.series[i].show) {
-            let mags = await plot_fft(idx, plot_dat[i]);
-            fft_dat.push(mags || []);
-        } else {
-            fft_dat.push([]);
-        }
-    }
+    for (let i = 1; i < plot_dat.length; i++) // hidden ones too, the cursor details list them
+        fft_dat.push(await plot_fft(idx, plot_dat[i]) || []);
     return fft_dat;
 }
 
@@ -124,14 +124,7 @@ async function plot_fft_init(idx) {
         csa.plot.fft_mod = await FFTModule.default(overlay);
     
     let fft_obj = csa.plot.plot_fft[idx];
-    if (csa.cfg.plot.plots[idx].fft) {
-        fft_obj.size = csa.cfg.plot.plots[idx].fft.size;
-        fft_obj.sample_rate = csa.cfg.plot.plots[idx].fft.sample_rate;
-    }
-    if (!fft_obj.size)
-        fft_obj.size = 4096;
-    if (!fft_obj.sample_rate)
-        fft_obj.sample_rate = 1;
+    fft_obj.size = csa.cfg.plot.plots[idx].fft?.size || 4096;
     fft_obj.kiss_cfg = csa.plot.fft_mod._kiss_fftr_alloc(fft_obj.size, 0, null, null);
 }
 

@@ -160,6 +160,7 @@
     
     "plot": {
         "mask": "dbg_raw_en",
+        "sample_rate": 20751.953, // x is loop_cnt, one count per current loop
         "reg_overlay": [
             // addr, ofs, len, type, name
             //[0x1234, 8, 4, "f", "name"],
@@ -188,10 +189,6 @@
                         let err = _d[7].at(-1) - _d[7]._f;  \
                         _d[7]._f += err * 0.02;             \
                         return _d[7]._f;"
-                },
-                "fft": {
-                    "sample_rate": 20751.953,
-                    "size": 4096
                 }
             }, {
                 "cfg_reg": "dbg_raw",

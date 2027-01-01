@@ -17,7 +17,6 @@
 # The serial port is set up on the index page, of which there is only one as
 # well, so /api/serial goes there.
 
-import os
 import asyncio
 import datetime
 import json

@@ -20,7 +20,6 @@
 # queue through atexit.
 
 import os
-import sys
 import time
 import datetime
 import threading
